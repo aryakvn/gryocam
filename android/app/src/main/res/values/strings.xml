@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">GyroCam</string>
+    <string name="title_activity_main">GyroCam</string>
+    <string name="package_name">com.gyrocam.dash</string>
+    <string name="custom_url_scheme">com.gyrocam.dash</string>
+</resources>

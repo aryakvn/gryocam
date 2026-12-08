@@ -1,0 +1,30 @@
+{
+  "name": "gyrocam",
+  "version": "1.0.0",
+  "description": "Dash-cam style Android app: high-quality camera recording + gyro/accelerometer logging with per-frame timestamps (Capacitor).",
+  "main": "index.js",
+  "scripts": {
+    "cap:sync": "cap sync android",
+    "build:android": "cap sync android && cd android && ./gradlew assembleDebug",
+    "release:android": "cap sync android && cd android && ./gradlew assembleRelease"
+  },
+  "keywords": [
+    "dashcam",
+    "dash-cam",
+    "gyroscope",
+    "accelerometer",
+    "capacitor",
+    "android",
+    "mediarecorder"
+  ],
+  "author": "GyroCam contributors",
+  "license": "MIT",
+  "type": "commonjs",
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/cli": "^9.1.1",
+    "@capacitor/core": "^9.1.1",
+    "@capacitor/geolocation": "^9.0.0"
+  }
+}

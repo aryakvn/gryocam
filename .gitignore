@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+
+# build output
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+www-bundle/
+
+# local SDK used for sandbox build validation (not needed in CI)
+.android-sdk/
+
+# OS / editor
+.DS_Store
+*.log
+
+# signing (never commit these)
+*.jks
+*.keystore
+!android/debug.keystore
+keystore.properties
+
+# env
+.env
+.env.*

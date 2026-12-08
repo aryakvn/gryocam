@@ -1,0 +1,23 @@
+package com.gyrocam.dash;
+
+import android.os.Bundle;
+import androidx.activity.EdgeToEdge;
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.Plugin;
+
+import java.util.ArrayList;
+import java.util.List;
+
+public class MainActivity extends BridgeActivity {
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        // native plugins must be registered before super.onCreate() builds the bridge
+        List<Class<? extends Plugin>> extras = new ArrayList<>();
+        extras.add(FileSavePlugin.class);
+        registerPlugins(extras);
+
+        super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
+    }
+}
