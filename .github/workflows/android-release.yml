@@ -62,7 +62,9 @@ jobs:
         env:
           GIT_TAG_NAME: ${{ github.ref_name }}
         working-directory: android
-        run: ./gradlew --no-daemon assembleRelease
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon assembleRelease
 
       - name: Sign APK
         id: sign
