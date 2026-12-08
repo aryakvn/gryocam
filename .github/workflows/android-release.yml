@@ -77,8 +77,12 @@ jobs:
           set -euo pipefail
           RELDIR="android/app/build/outputs/apk/release"
           APK_OUT="$RELDIR/GyroCam.apk"
+
           # assembleRelease leaves the unsigned APK; find it whatever its name
-          APK_IN=$(ls "$RELDIR"/app-release-unsigned.apk "$RELDIR"/unsigned.apk 2>/dev/null | head -1)
+          APK_IN=""
+          for f in "$RELDIR/app-release-unsigned.apk" "$RELDIR/unsigned.apk"; do
+            if [ -f "$f" ]; then APK_IN="$f"; break; fi
+          done
           [ -n "$APK_IN" ] || { echo "unsigned APK not found"; ls "$RELDIR"; exit 1; }
           mv "$APK_IN" "$APK_OUT"
 
@@ -89,11 +93,14 @@ jobs:
           if [ -n "${ANDROID_KEYSTORE:-}" ]; then
             echo "Signing with repo keystore…"
             printf '%s' "$ANDROID_KEYSTORE" | base64 -d > keystore.jks
+            ANDROID_KEYSTORE_PASSWORD="$ANDROID_KEYSTORE_PASSWORD" \
+            ANDROID_KEY_PASSWORD="$ANDROID_KEY_PASSWORD" \
             apksigner sign --ks keystore.jks \
-              --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
               --ks-key-alias "$ANDROID_KEY_ALIAS" \
-              --key-pass "pass:$ANDROID_KEY_PASSWORD" \
+              --key-pass env:ANDROID_KEY_PASSWORD \
               --out "$APK_OUT.tmp" "$APK_OUT"
+            rm -f keystore.jks
             echo "signed=release" >> "$GITHUB_OUTPUT"
           else
             echo "No keystore secrets — signing with the debug key"
@@ -108,8 +115,9 @@ jobs:
               --out "$APK_OUT.tmp" "$APK_OUT"
             echo "signed=debug" >> "$GITHUB_OUTPUT"
           fi
+
           mv "$APK_OUT.tmp" "$APK_OUT"
-          apksigner verify --print-certs "$APK_OUT" | head -5
+          apksigner verify --print-certs "$APK_OUT"
 
       - name: Compute checksum
         id: sum
