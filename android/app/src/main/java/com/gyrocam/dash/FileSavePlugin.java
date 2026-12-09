@@ -88,6 +88,15 @@ public class FileSavePlugin extends Plugin {
                     call.reject("openOutputStream failed for " + name);
                     return;
                 }
+                try {
+                    os.flush(); // no-op for MediaStore streams; kept for clarity
+                } catch (IOException ioe) {
+                    try { os.close(); } catch (IOException ignored) { }
+                    streams.remove(uri);
+                    getContext().getContentResolver().delete(uri, null, null);
+                    call.reject("openOutputStream failed for " + name);
+                    return;
+                }
             } else {
                 // Android 8/9: direct file path under the public dir
                 File root = new File(Environment.getExternalStoragePublicDirectory(
@@ -126,9 +135,11 @@ public class FileSavePlugin extends Plugin {
         try {
             OutputStream os = streams.get(uri);
             if (os == null) {
-                // stream unknown to this process (e.g. restart) — reopen in append mode
-                os = getContext().getContentResolver().openOutputStream(uri, "wa");
-                if (os == null) { call.reject("no open stream for " + uriStr); return; }
+                // stream unknown to this process (e.g. restart) — reject rather
+                // than silently reopening: "wa" mode on a finished file would
+                // append to media the user already sees, corrupting it.
+                call.reject("no open stream for " + uriStr);
+                return;
             }
             if (!b64.isEmpty()) {
                 byte[] buf = Base64.decode(b64, Base64.NO_WRAP);
@@ -201,7 +212,9 @@ public class FileSavePlugin extends Plugin {
             available = stat.getAvailableBytes();
         } catch (RuntimeException e) { /* leave as -1 */ }
         JSObject ret = new JSObject();
-        ret.put("availableBytes", available);
+        // null (not -1): the HUD prints "free —" instead of "free -1.0 GB"
+        // when the stat is unavailable
+        ret.put("availableBytes", available >= 0 ? available : null);
         call.resolve(ret);
     }
 }

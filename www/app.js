@@ -75,22 +75,22 @@ let actual = { w: 0, h: 0, fps: 0, facing: '' };  // what the camera really deli
 
 let recording = false;          // session active
 let segmentOpen = false;        // a segment is being captured right now
-let recorder = null;
-let chunks = [];
-let stopMode = null;            // 'stop' | 'cycle' — what to do in onSegmentStop
+let recorder = null;            // MediaRecorder for the open segment
+let active = null;              // {frames, samples, gpsFixes} of the open segment
+let stopMode = null;            // 'stop' | 'cycle' — what to do once the save lands
 let cycling = false;            // re-entry guard for cycleSegment
+let stopUiDone = true;          // finishStopUi fires once per session
 let sessionBase = '';           // e.g. 20261208_142233_R
 let segIndex = 0;               // 1-based within session
 let segWall0 = 0;               // Date.now() at segment start
 let segDeadline = 0;            // wall-clock ms when the segment must roll
-let frames = [];                // [{t, media}] per segment — t ms since seg start
-let samples = [];               // sensor samples per segment
-let gpsFixes = [];              // GPS fixes per segment
 let firstFrameMedia = null;     // mediaTime of the segment's first frame
 let lastMime = '';
 let hudTimer = 0;
 let sessionBytes = 0;           // bytes written this session (for the stop toast)
 let sessionSegs = 0;
+let lastSegStart = 0;           // segWall0 of the last segment opened (late-guard)
+let segSaved = false;           // onstop for the open segment already ran
 
 let freeBytes = null;
 let capToastShown = false;
@@ -133,7 +133,6 @@ async function runRetention() {
     pruned++;
   }
   saveLedger();
-  if (pruned) renderHud();
   return pruned;
 }
 
@@ -144,6 +143,7 @@ function stopStream() {
     stream = null;
   }
   camTrack = null;
+  $('preview').srcObject = null;
 }
 
 function showErr(title, hint) {
@@ -154,6 +154,15 @@ function showErr(title, hint) {
 const hideErr = () => { $('errOverlay').hidden = true; };
 
 async function startCamera() {
+  // release the previous camera before asking for a new one — a track kept
+  // alive holds the device and makes every subsequent getUserMedia fail
+  // (the "Retry" loop that never recovers)
+  stopStream();
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+    showErr('Camera unavailable', 'This WebView exposes no mediaDevices API (secure context required).');
+    return;
+  }
+
   const res = RES[settings.resolution] || RES['1080p'];
   const video = {
     facingMode: { ideal: settings.camera },
@@ -173,7 +182,6 @@ async function startCamera() {
     } else { showErr('Camera unavailable', String(err1 && err1.message || err1)); return; }
   }
 
-  stopStream();
   stream = media;
   camTrack = media.getVideoTracks()[0] || null;
   $('preview').srcObject = media;
@@ -186,7 +194,13 @@ async function startCamera() {
       fps: Math.round(ts.frameRate || settings.fps),
       facing: ts.facingMode || settings.camera,
     };
-    camTrack.addEventListener('ended', () => showErr('Camera disconnected', 'The camera stream ended. Retry to restart it.'));
+    const liveTrack = camTrack;
+    camTrack.addEventListener('ended', () => {
+      // only relevant if this track is still the live one
+      if (camTrack !== liveTrack) return;
+      stopStream();
+      showErr('Camera disconnected', 'The camera stream ended. Retry to restart it.');
+    });
   } else {
     actual = { w: res.w, h: res.h, fps: settings.fps, facing: settings.camera };
   }
@@ -205,9 +219,9 @@ async function startCamera() {
   const video = $('preview');
   if (!('requestVideoFrameCallback' in video)) return; // no per-frame stamps available
   const onFrame = (now, meta) => {
-    if (segmentOpen) {
-      if (firstFrameMedia == null) firstFrameMedia = meta.mediaTime || 0;
-      frames.push({
+    if (segmentOpen && active && firstFrameMedia == null) firstFrameMedia = meta.mediaTime || 0;
+    if (segmentOpen && active) {
+      active.frames.push({
         t: Date.now() - segWall0,
         media: +(((meta.mediaTime || 0) - firstFrameMedia)).toFixed(3),
       });
@@ -220,7 +234,7 @@ async function startCamera() {
 /* ------------------------------ motion sensors ------------------------------ */
 window.addEventListener('devicemotion', (e) => {
   const now = Date.now();
-  if (!segmentOpen) return;
+  if (!segmentOpen || !active) return;
   if (now - lastSampleAt < sampleIntervalMs - 2) return;
 
   const a = e.accelerationIncludingGravity;
@@ -230,7 +244,7 @@ window.addEventListener('devicemotion', (e) => {
 
   lastSampleAt = now;
   const f = (x) => (x == null || !isFinite(x)) ? null : +(+x).toFixed(3);
-  samples.push({
+  active.samples.push({
     t: now - segWall0,
     ax: f(a.x), ay: f(a.y), az: f(a.z),
     ra: f(r.alpha), rb: f(r.beta), rg: f(r.gamma),
@@ -239,7 +253,6 @@ window.addEventListener('devicemotion', (e) => {
   // rolling ~1 s rate estimate
   rateWin.push(now);
   while (rateWin.length && now - rateWin[0] > 1000) rateWin.shift();
-  if (!rateWin.length) rateWin.push(now);
 });
 
 /* ------------------------------ GPS ------------------------------ */
@@ -257,8 +270,8 @@ function handleFix(pos) {
     spd: f(c.speed, 2), hdg: c.heading == null ? null : Math.round(c.heading),
     acc: c.accuracy == null ? null : Math.round(c.accuracy),
   };
-  if (segmentOpen && lastFix) {
-    gpsFixes.push(Object.assign({ t: Date.now() - segWall0 }, lastFix));
+  if (segmentOpen && active && lastFix) {
+    active.gpsFixes.push(Object.assign({ t: Date.now() - segWall0 }, lastFix));
   }
   renderHud();
 }
@@ -317,26 +330,36 @@ function beginSegment() {
     stopRecording(true);
     return;
   }
+  // per-segment context: everything this segment gathers lives on `ev`,
+  // so a late/duplicate onstop from an older recorder can never corrupt
+  // or re-save another segment's data.
+  const ev = { chunks: [], frames: [], samples: [], gpsFixes: [] };
+  const myStart = Date.now();
   recorder = rec;
-  chunks = [];
-  frames = []; samples = []; gpsFixes = [];
-  firstFrameMedia = null;
-  lastSampleAt = 0;
+  active = ev;
+  segSaved = false;
+  lastSegStart = myStart;
   segIndex++;
-  segWall0 = Date.now();
-  segDeadline = settings.segSeconds > 0 ? segWall0 + settings.segSeconds * 1000 : Infinity;
+  segWall0 = myStart;
+  segDeadline = settings.segSeconds > 0 ? myStart + settings.segSeconds * 1000 : Infinity;
 
-  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
-  rec.onstop = onSegmentStop;
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) ev.chunks.push(e.data); };
+  rec.onstop = () => onSegmentStop(myStart, rec, ev);
   rec.onerror = () => {
+    if (recorder !== rec) return;   // stale recorder — ignore
     toast('Recorder hiccup — rolling a new segment');
-    if (recording && rec.state === 'inactive') beginSegment();
+    // the implicit stop fires onstop, which saves and rolls; if it never
+    // does, the tick() watchdog recovers the session.
   };
   try { rec.start(1000); } catch (e) {
+    if (recorder === rec) { recorder = null; active = null; }
+    segmentOpen = false;
     toast('Recorder failed to start: ' + (e && e.message ? e.message : e));
     stopRecording(true);
     return;
   }
+  firstFrameMedia = null;
+  lastSampleAt = 0;
   segmentOpen = true;
   renderHud();
 }
@@ -350,20 +373,27 @@ function cycleSegment() {
   try { recorder.stop(); } catch (e) { cycling = false; beginSegment(); }
 }
 
-async function onSegmentStop() {
+async function onSegmentStop(myStart, rec, ev) {
+  // accept only the current segment's stop; a late/duplicate stop of an
+  // already-replaced recorder must not re-save or clear the new one
+  if (!ev || rec !== recorder || myStart !== lastSegStart) return;
+  if (segSaved) return;
+  segSaved = true;
+
   segmentOpen = false;
+  active = null;
   const wasCycle = stopMode === 'cycle';
   stopMode = null;
   cycling = false;
 
   const doneSeg = segIndex;
   const doneBase = `${sessionBase}_seg${pad2(doneSeg)}`;
-  const doneChunks = chunks; chunks = [];
-  const doneFrames = frames; frames = [];
-  const doneSamples = samples; samples = [];
-  const doneGps = gpsFixes; gpsFixes = [];
-  const startedAt = new Date(segWall0).toISOString();
-  const dur = Math.max(0, (Date.now() - segWall0) / 1000);
+  const doneChunks = ev.chunks;
+  const doneFrames = ev.frames;
+  const doneSamples = ev.samples;
+  const doneGps = ev.gpsFixes;
+  const startedAt = new Date(myStart).toISOString();
+  const dur = Math.max(0, (Date.now() - myStart) / 1000);
 
   try {
     await saveSegment(doneBase, doneChunks, doneFrames, doneSamples, doneGps, startedAt, dur, doneSeg);
@@ -385,6 +415,7 @@ async function startRecording() {
   sessionBytes = 0; sessionSegs = 0; segIndex = 0;
   capToastShown = false;
   sessionBase = sessionId();
+  stopUiDone = false;
   sampleIntervalMs = 1000 / Math.max(5, settings.sensorRateHz);
 
   beginSegment();
@@ -400,10 +431,13 @@ function stopRecording(silent) {
   stopMode = 'stop';
   if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
   if (recorder && recorder.state !== 'inactive') {
-    try { recorder.stop(); return; } catch (e) { /* fall through */ }
+    try { recorder.stop(); } catch (e) { onSegmentStop(lastSegStart, recorder, active); }
+  } else if (active) {
+    // recorder already dead: run the save path manually
+    onSegmentStop(lastSegStart, recorder, active);
+  } else {
+    finishStopUi();
   }
-  // recorder already dead: run the save path manually
-  onSegmentStop();
 }
 
 function tick() {
@@ -417,9 +451,16 @@ function tick() {
 }
 
 function finishStopUi() {
+  if (stopUiDone) return;
+  stopUiDone = true;
   segmentOpen = false;
+  recorder = null; active = null;
   renderHud();
-  toast(`Saved ${sessionSegs} segment${sessionSegs === 1 ? '' : 's'} · ${fmtMB(sessionBytes)} in Movies/GyroCam`, 3600);
+  if (sessionSegs > 0) {
+    toast(`Saved ${sessionSegs} segment${sessionSegs === 1 ? '' : 's'} · ${fmtMB(sessionBytes)} in Movies/GyroCam`, 3600);
+  } else {
+    toast('Nothing saved — segments were empty or saving failed', 3600);
+  }
 }
 
 /* ------------------------------ file writing ------------------------------ */
@@ -526,7 +567,9 @@ function buildCsv(segFrames, segSamples, segGps) {
 }
 
 async function saveSegment(base, blobParts, segFrames, segSamples, segGps, startedAt, dur, doneSeg) {
-  const mime = (recorder && recorder.mimeType) || lastMime || 'video/webm';
+  // prefer the recorder's declared mime; fall back to the chosen candidate,
+  // and only then to a generic container the Blob constructor accepts
+  const mime = (recorder && recorder.mimeType) || lastMime || 'video/mp4';
   const ext = extFor(mime);
   const videoBlob = new Blob(blobParts, { type: mime });
   const uris = [];
@@ -562,7 +605,6 @@ async function saveSegment(base, blobParts, segFrames, segSamples, segGps, start
   ledgerAdd({ ts: Date.now(), base, bytes: wrote, uris });
   sessionBytes += wrote;
   await runRetention();
-  renderHud();
 }
 
 /* ------------------------------ storage stats ------------------------------ */
@@ -571,11 +613,14 @@ async function refreshStorage() {
   if (P && P.FileSave) {
     try {
       const s = await P.FileSave.storageStats({});
-      freeBytes = s && s.availableBytes;
+      // JS null (plugin sends null when the stat is unavailable); guard
+      // against legacy -1 too
+      freeBytes = s && s.availableBytes != null && s.availableBytes >= 0 ? s.availableBytes : null;
     } catch (e) { freeBytes = null; }
   } else if (navigator.storage && navigator.storage.estimate) {
     try { const q = await navigator.storage.estimate(); freeBytes = q.quota - (q.usage || 0); } catch (e) { /* ignore */ }
   }
+  if (freeBytes != null && freeBytes < 0) freeBytes = null; // quota unknown
   renderHud();
 }
 
@@ -585,6 +630,8 @@ function renderHud() {
   const badge = $('recBadge');
   badge.classList.toggle('on', on);
   $('recLabel').textContent = on ? 'REC' : (recording ? '…' : 'STANDBY');
+  $('btnRec').classList.toggle('on', recording);
+  $('btnRec').setAttribute('aria-pressed', recording ? 'true' : 'false');
 
   const segElapsed = segmentOpen ? Math.max(0, (Date.now() - segWall0) / 1000) : 0;
   $('recClock').textContent = `${pad2(Math.floor(segElapsed / 60))}:${pad2(Math.floor(segElapsed % 60))}`;
@@ -597,7 +644,7 @@ function renderHud() {
     ? `${actual.w}×${actual.h}@${actual.fps} · ${settings.bitrateMbps} Mb/s`
     : '—';
 
-  $('imuInfo').textContent = `IMU ${rateWin.length || '—'} Hz`;
+  $('imuInfo').textContent = `IMU ${segmentOpen ? (rateWin.length || '—') : '—'} Hz`;
 
   const gp = $('gpsInfo');
   if (!settings.gps) { gp.textContent = 'GPS off'; }
@@ -613,6 +660,7 @@ function renderHud() {
   fill.style.width = pct.toFixed(1) + '%';
   fill.classList.toggle('warn', pct >= 75 && pct < 97);
   fill.classList.toggle('full', pct >= 97);
+  fill.style.opacity = ledger.bytes > 0 ? '1' : '0.25';
   if (pct >= 97 && !capToastShown && recording) {
     capToastShown = true;
     toast('Storage cap reached — oldest segments are being deleted', 4000);
@@ -639,7 +687,6 @@ function syncInputs() {
   $('set-gps').checked = !!settings.gps;
   $('btnMic').setAttribute('aria-pressed', settings.audio ? 'true' : 'false');
   $('btnMic').classList.toggle('off', !settings.audio);
-
   const P = PLUGINS();
   $('saveLocNote').textContent = P && P.FileSave
     ? 'Files are saved to Movies/GyroCam on the device (visible in Gallery and file managers). Old segments are deleted automatically when the caps above are exceeded.'
@@ -649,6 +696,9 @@ function syncInputs() {
 function applySetting(key) {
   switch (key) {
     case 'camera':
+      if (recording) toast('Stop recording before switching cameras');
+      else startCamera();
+      break;
     case 'resolution':
     case 'fps':
       if (recording) toast('Applied when you stop recording');

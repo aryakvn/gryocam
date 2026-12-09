@@ -1,6 +1,11 @@
 /* GyroCam — dark HUD camera skin (responsive, portrait-first) */
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 
+/* The app hides elements with the `hidden` attribute (errOverlay, sheet,
+   toast, hud). Any author display rule out-cascades the UA's [hidden],
+   so keep them hidden no matter what display the element uses. */
+[hidden] { display: none !important; }
+
 :root {
   --bg: #0b0e13;
   --panel: #11151c;
