@@ -17,6 +17,7 @@ public class MainActivity extends BridgeActivity {
         List<Class<? extends Plugin>> extras = new ArrayList<>();
         extras.add(FileSavePlugin.class);
         extras.add(AppPermissionsPlugin.class);
+        extras.add(OrientationPlugin.class);
         registerPlugins(extras);
 
         super.onCreate(savedInstanceState);

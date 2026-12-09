@@ -36,6 +36,7 @@ function toast(msg, ms) {
 /* ------------------------------ settings ------------------------------ */
 const DEFAULTS = {
   camera: 'environment',   // 'environment' (rear) | 'user' (front)
+  orientation: 'auto',     // 'auto' | 'portrait' (vertical video) | 'landscape' (horizontal video)
   resolution: '1080p',
   fps: 30,
   bitrateMbps: 12,
@@ -240,10 +241,41 @@ async function startCamera() {
   hideErr();
   renderHud();
 
-  if (actual.w !== res.w || actual.h !== res.h || actual.fps !== settings.fps) {
+  // frames come rotated to match the display: compare sizes either way round
+  if (Math.max(actual.w, actual.h) !== res.w || Math.min(actual.w, actual.h) !== res.h || actual.fps !== settings.fps) {
     toast(`Camera delivered ${actual.w}×${actual.h}@${actual.fps} — device limit reached`);
   }
 }
+
+// the camera rotates its frames with the display (an orientation lock, or
+// Auto following the device): report the size the preview really gets
+$('preview').addEventListener('resize', () => {
+  const v = $('preview');
+  if (!stream || !v.videoWidth || !v.videoHeight) return;
+  if (v.videoWidth === actual.w && v.videoHeight === actual.h) return;
+  actual.w = v.videoWidth; actual.h = v.videoHeight;
+  renderHud();
+});
+
+/* ------------------------------ orientation ------------------------------ */
+// Locking the screen decides whether video comes out vertical or horizontal.
+// Resolves false if the lock could not be applied.
+async function applyOrientation() {
+  const mode = settings.orientation;
+  const P = PLUGINS();
+  if (P && P.Orientation) {
+    try { await P.Orientation.lock({ mode }); return true; } catch (e) { return false; }
+  }
+  // browser: Screen Orientation API, usually only allowed in fullscreen
+  const so = screen.orientation;
+  if (!so) return mode === 'auto';
+  try {
+    if (mode === 'auto') { if (so.unlock) so.unlock(); }
+    else await so.lock(mode);
+    return true;
+  } catch (e) { return false; }
+}
+const screenIsPortrait = () => window.innerHeight >= window.innerWidth;
 
 /* ------------------------------ frame clock ------------------------------ */
 (function attachFrameClock() {
@@ -979,6 +1011,9 @@ function renderHud() {
 /* ------------------------------ settings sheet ------------------------------ */
 function syncInputs() {
   $('set-camera').value = settings.camera;
+  $('set-orientation').value = settings.orientation;
+  for (const g of $('btnOrient').querySelectorAll('[data-orient]')) g.hidden = g.dataset.orient !== settings.orientation;
+  $('btnOrient').title = { auto: 'Orientation: auto', portrait: 'Vertical video', landscape: 'Horizontal video' }[settings.orientation];
   $('set-resolution').value = settings.resolution;
   $('set-fps').value = String(settings.fps);
   $('set-bitrate').value = String(settings.bitrateMbps);
@@ -1007,6 +1042,12 @@ function applySetting(key) {
     case 'camera':
       if (recording) toast('Stop recording before switching cameras');
       else startCamera();
+      break;
+    case 'orientation':
+      applyOrientation().then((ok) => {
+        if (!ok) toast('This browser can\u2019t lock the screen orientation');
+        else toast({ auto: 'Orientation follows the device', portrait: 'Vertical video', landscape: 'Horizontal video' }[settings.orientation]);
+      });
       break;
     case 'resolution':
     case 'fps':
@@ -1046,6 +1087,7 @@ function applySetting(key) {
 function bindSettings() {
   const map = [
     ['set-camera', 'camera', 'value'],
+    ['set-orientation', 'orientation', 'value'],
     ['set-resolution', 'resolution', 'value'],
     ['set-fps', 'fps', 'int'],
     ['set-bitrate', 'bitrateMbps', 'int'],
@@ -1067,6 +1109,11 @@ function bindSettings() {
       if (key === 'camera' && recording) {
         el.value = settings.camera;
         toast('Stop recording before switching cameras');
+        return;
+      }
+      if (key === 'orientation' && recording) {
+        el.value = settings.orientation;
+        toast('Stop recording before changing orientation');
         return;
       }
       if (kind === 'checked') settings[key] = el.checked;
@@ -1102,6 +1149,14 @@ function bindButtons() {
     if (recording) { toast('Stop recording before switching cameras'); return; }
     settings.camera = settings.camera === 'user' ? 'environment' : 'user';
     persistSettings(); syncInputs(); applySetting('camera');
+  });
+  $('btnOrient').addEventListener('click', () => {
+    // a rotated frame size can't change under a running recorder
+    if (recording) { toast('Stop recording before changing orientation'); return; }
+    const o = settings.orientation;
+    // from Auto, switch away from whatever the screen shows now
+    settings.orientation = (o === 'auto' ? screenIsPortrait() : o === 'portrait') ? 'landscape' : 'portrait';
+    persistSettings(); syncInputs(); applySetting('orientation');
   });
   $('btnMic').addEventListener('click', () => {
     settings.audio = !settings.audio;
@@ -1247,6 +1302,7 @@ function runOnboarding() {
   bindButtons();
   bindSettings();
   syncInputs();
+  applyOrientation();   // before the camera starts, so its first frames are already the right way round
   refreshStorage();
   setInterval(() => { if (!document.hidden) refreshStorage(); }, 15000);   // visibilitychange covers the return
   await runOnboarding();

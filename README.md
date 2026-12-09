@@ -50,6 +50,7 @@ the whole point of the app).
 | ⏺ | Start / stop recording (segments roll automatically in loop mode) |
 | 🔄 | Switch front / rear camera |
 | 🎙 | Toggle microphone |
+| 📱 | Switch between vertical and horizontal video (locks the screen orientation) |
 | ⚙ | Settings |
 | HUD | Live status: resolution, IMU rate, GPS fix, storage |
 
@@ -139,6 +140,7 @@ Requires JDK 21 and an Android SDK with platform 37.
 | Setting | Range | Default |
 | --- | --- | --- |
 | Camera | rear / front | rear |
+| Orientation | auto / vertical / horizontal | auto |
 | Resolution | 480p → 2160p | 1080p |
 | Frame rate | 15 / 24 / 30 / 60 | 30 |
 | Bitrate | 2–80 Mb/s | 12 |

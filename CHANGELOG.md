@@ -4,6 +4,24 @@ All notable changes to GyroCam are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- Vertical / horizontal switch: a new HUD button, and an Orientation option in
+  Settings, lock the screen to portrait or landscape. The camera follows the
+  screen, so the lock decides whether videos are recorded vertical or
+  horizontal. Either way up of the chosen orientation still works, so a phone
+  mounted upside down still records upright video. Auto (the default) keeps the
+  old behaviour of following the device. The orientation can't be changed
+  during a recording.
+
+### Fixed
+
+- The HUD resolution now follows the frame size the camera actually delivers
+  after a rotation, and a portrait stream no longer triggers a false "device
+  limit reached" warning.
+
 ## [1.0.6] — 2026-12-09
 
 ### Added
