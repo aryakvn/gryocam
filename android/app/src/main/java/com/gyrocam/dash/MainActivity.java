@@ -1,6 +1,7 @@
 package com.gyrocam.dash;
 
 import android.os.Bundle;
+import android.view.WindowManager;
 import androidx.activity.EdgeToEdge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.Plugin;
@@ -19,5 +20,7 @@ public class MainActivity extends BridgeActivity {
 
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);
+        // dash-cam viewfinder must stay on; screen timeout pauses the WebView camera
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 }

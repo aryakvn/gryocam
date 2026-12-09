@@ -1,5 +1,6 @@
 package com.gyrocam.dash;
 
+import android.Manifest;
 import android.content.ContentValues;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -10,10 +11,13 @@ import android.provider.MediaStore;
 import android.util.Base64;
 
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -38,7 +42,10 @@ import java.util.Map;
  *   delete({uri})                         -> {ok}    (loop retention)
  *   storageStats()                        -> {availableBytes}
  */
-@CapacitorPlugin(name = "FileSave")
+@CapacitorPlugin(
+        name = "FileSave",
+        permissions = @Permission(alias = "storage",
+                strings = { Manifest.permission.WRITE_EXTERNAL_STORAGE }))
 public class FileSavePlugin extends Plugin {
 
     /** uri -> currently open output stream (single process lifetime) */
@@ -49,6 +56,26 @@ public class FileSavePlugin extends Plugin {
     /* ------------------------------------------------------------------ */
     @PluginMethod
     public void insert(PluginCall call) {
+        // Android 8/9 write straight to the public dirs, which needs the
+        // runtime storage grant; API 29+ goes through MediaStore and needs none
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                && getPermissionState("storage") != PermissionState.GRANTED) {
+            requestPermissionForAlias("storage", call, "storagePermCallback");
+            return;
+        }
+        doInsert(call);
+    }
+
+    @PermissionCallback
+    private void storagePermCallback(PluginCall call) {
+        if (getPermissionState("storage") == PermissionState.GRANTED) {
+            doInsert(call);
+        } else {
+            call.reject("Storage permission denied: videos cannot be saved on this Android version without it");
+        }
+    }
+
+    private void doInsert(PluginCall call) {
         String name = call.getString("name");
         String mime = call.getString("mime");
         String subDir = call.getString("subDir");
@@ -84,15 +111,6 @@ public class FileSavePlugin extends Plugin {
 
                 os = getContext().getContentResolver().openOutputStream(uri, "w");
                 if (os == null) {
-                    getContext().getContentResolver().delete(uri, null, null);
-                    call.reject("openOutputStream failed for " + name);
-                    return;
-                }
-                try {
-                    os.flush(); // no-op for MediaStore streams; kept for clarity
-                } catch (IOException ioe) {
-                    try { os.close(); } catch (IOException ignored) { }
-                    streams.remove(uri);
                     getContext().getContentResolver().delete(uri, null, null);
                     call.reject("openOutputStream failed for " + name);
                     return;
@@ -186,9 +204,21 @@ public class FileSavePlugin extends Plugin {
         String uriStr = call.getString("uri");
         if (uriStr == null) { call.reject("uri is required"); return; }
         Uri uri = Uri.parse(uriStr);
+        // close any stream still open (e.g. cleanup after a failed mid-write
+        // append) so the fd doesn't leak and the file can really go away
+        OutputStream open = streams.remove(uri);
+        if (open != null) {
+            try { open.close(); } catch (IOException ignored) { }
+        }
         boolean ok;
         if ("file".equals(uri.getScheme())) {
-            ok = new File(uri.getPath()).delete();
+            File f = new File(uri.getPath());
+            ok = f.delete();
+            if (ok) {
+                // drop the stale MediaStore row so the gallery shows no broken item
+                MediaScannerConnection.scanFile(getContext(),
+                        new String[]{f.getAbsolutePath()}, null, null);
+            }
         } else {
             try {
                 ok = getContext().getContentResolver().delete(uri, null, null) > 0;
@@ -196,7 +226,6 @@ public class FileSavePlugin extends Plugin {
                 ok = false; // not ours anymore (e.g. user removed it) — treat as gone
             }
         }
-        streams.remove(uri);
         legacyFiles.remove(uri);
         JSObject ret = new JSObject();
         ret.put("ok", ok);

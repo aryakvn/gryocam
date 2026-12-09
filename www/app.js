@@ -21,13 +21,16 @@ const PLUGINS = () => {
   return null;
 };
 
+const APP_VERSION = '1.0.1';
+
 function toast(msg, ms) {
   const el = $('toast');
+  // cancel both the pending fade and the pending hide of a previous toast
+  clearTimeout(toast._t); clearTimeout(toast._h);
   el.textContent = msg;
   el.hidden = false;
   requestAnimationFrame(() => el.classList.add('show'));
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => { el.classList.remove('show'); setTimeout(() => { el.hidden = true; }, 300); }, ms || 2600);
+  toast._t = setTimeout(() => { el.classList.remove('show'); toast._h = setTimeout(() => { el.hidden = true; }, 300); }, ms || 2600);
 }
 
 /* ------------------------------ settings ------------------------------ */
@@ -76,21 +79,20 @@ let actual = { w: 0, h: 0, fps: 0, facing: '' };  // what the camera really deli
 let recording = false;          // session active
 let segmentOpen = false;        // a segment is being captured right now
 let recorder = null;            // MediaRecorder for the open segment
-let active = null;              // {frames, samples, gpsFixes} of the open segment
-let stopMode = null;            // 'stop' | 'cycle' — what to do once the save lands
-let cycling = false;            // re-entry guard for cycleSegment
-let stopUiDone = true;          // finishStopUi fires once per session
-let sessionBase = '';           // e.g. 20261208_142233_R
+let active = null;              // per-segment `ev` of the open segment (see beginSegment)
+let cycling = false;            // a cycle stop was requested, onstop pending
+let session = null;             // {gen, base, bytes, segs, saved, uiDone} of the current/last take
+let sessionGen = 0;             // bumps per startRecording; segments capture it
 let segIndex = 0;               // 1-based within session
 let segWall0 = 0;               // Date.now() at segment start
 let segDeadline = 0;            // wall-clock ms when the segment must roll
 let firstFrameMedia = null;     // mediaTime of the segment's first frame
-let lastMime = '';
 let hudTimer = 0;
-let sessionBytes = 0;           // bytes written this session (for the stop toast)
-let sessionSegs = 0;
 let lastSegStart = 0;           // segWall0 of the last segment opened (late-guard)
 let segSaved = false;           // onstop for the open segment already ran
+let saveQueue = Promise.resolve();  // segment finalisations run one at a time
+let camGen = 0;                 // bumps per startCamera; stale getUserMedia results are dropped
+let camDirty = false;           // camera settings changed mid-take: restart camera on stop
 
 let freeBytes = null;
 let capToastShown = false;
@@ -154,6 +156,7 @@ function showErr(title, hint) {
 const hideErr = () => { $('errOverlay').hidden = true; };
 
 async function startCamera() {
+  const gen = ++camGen;
   // release the previous camera before asking for a new one — a track kept
   // alive holds the device and makes every subsequent getUserMedia fail
   // (the "Retry" loop that never recovers)
@@ -170,17 +173,26 @@ async function startCamera() {
     height: { ideal: res.h },
     frameRate: { ideal: settings.fps },
   };
+  // a newer startCamera ran while we awaited: drop (and release) our result
+  const stale = (m) => {
+    if (gen === camGen) return false;
+    if (m) for (const t of m.getTracks()) { try { t.stop(); } catch (e) { /* ignore */ } }
+    return true;
+  };
   let media;
   try {
     media = await navigator.mediaDevices.getUserMedia({ audio: settings.audio, video });
   } catch (err1) {
+    if (stale()) return;
     if (settings.audio) {
       try {
         media = await navigator.mediaDevices.getUserMedia({ audio: false, video });
+        if (stale(media)) return;
         toast('Microphone unavailable — recording without audio');
-      } catch (err2) { showErr('Camera unavailable', String(err2 && err2.message || err2)); return; }
+      } catch (err2) { if (!stale()) showErr('Camera unavailable', String(err2 && err2.message || err2)); return; }
     } else { showErr('Camera unavailable', String(err1 && err1.message || err1)); return; }
   }
+  if (stale(media)) return;
 
   stream = media;
   camTrack = media.getVideoTracks()[0] || null;
@@ -198,6 +210,7 @@ async function startCamera() {
     camTrack.addEventListener('ended', () => {
       // only relevant if this track is still the live one
       if (camTrack !== liveTrack) return;
+      if (recording) stopRecording(true);   // no frames left to record: save and end the take
       stopStream();
       showErr('Camera disconnected', 'The camera stream ended. Retry to restart it.');
     });
@@ -257,6 +270,7 @@ window.addEventListener('devicemotion', (e) => {
 
 /* ------------------------------ GPS ------------------------------ */
 let gpsWatch = null;
+let gpsWatchPending = false;    // native watchPosition registration in flight
 let webGeoWatch = null;
 let lastFix = null;
 let gpsError = false;
@@ -276,21 +290,36 @@ function handleFix(pos) {
   renderHud();
 }
 
+function clearNativeWatch(P, id) {
+  try { Promise.resolve(P.Geolocation.clearWatch({ id })).catch(() => { /* ignore */ }); } catch (e) { /* ignore */ }
+}
+
 async function syncGps() {
   const P = PLUGINS();
   if (settings.gps) {
-    if (P && P.Geolocation && gpsWatch == null) {
+    if (P && P.Geolocation) {
+      if (gpsWatch != null || gpsWatchPending) return;   // registered, or registering
+      gpsWatchPending = true;
+      let id = null;
       try {
-        gpsWatch = await P.Geolocation.watchPosition(
+        id = await P.Geolocation.watchPosition(
           { enableHighAccuracy: true, timeout: 20000, maximumAge: 2000 },
-          (pos, err) => { if (err || !pos) { gpsError = true; lastFix = null; renderHud(); return; } handleFix(pos); }
+          (pos, err) => {
+            if (!settings.gps) return;
+            if (err || !pos) { gpsError = true; lastFix = null; renderHud(); return; }
+            handleFix(pos);
+          }
         );
       } catch (e) { gpsError = true; }
+      gpsWatchPending = false;
+      if (id == null) return;
+      // GPS was switched off while the watch was being registered
+      if (settings.gps && gpsWatch == null) gpsWatch = id; else clearNativeWatch(P, id);
     } else if (!P && navigator.geolocation && webGeoWatch == null) {
       webGeoWatch = navigator.geolocation.watchPosition(handleFix, () => { gpsError = true; lastFix = null; renderHud(); }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 });
     }
   } else {
-    if (gpsWatch != null && P && P.Geolocation) { try { P.Geolocation.clearWatch({ id: gpsWatch }); } catch (e) { /* ignore */ } gpsWatch = null; }
+    if (gpsWatch != null && P && P.Geolocation) { clearNativeWatch(P, gpsWatch); gpsWatch = null; }
     if (webGeoWatch != null && navigator.geolocation) { navigator.geolocation.clearWatch(webGeoWatch); webGeoWatch = null; }
     lastFix = null; gpsError = false; renderHud();
   }
@@ -299,7 +328,9 @@ async function syncGps() {
 /* ------------------------------ recording ------------------------------ */
 function pickMime() {
   if (!window.MediaRecorder) return '';
-  const cands = settings.audio
+  // decide from what the stream really carries (mic may have been denied)
+  const hasAudio = !!(stream && stream.getAudioTracks().length);
+  const cands = hasAudio
     ? ['video/mp4;codecs=avc1.64003E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
     : ['video/mp4;codecs=avc1.64003E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   for (const m of cands) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) { /* ignore */ } }
@@ -314,15 +345,24 @@ function sessionId() {
     (settings.camera === 'user' ? '_F' : '_R');
 }
 
+// settings as they were when the segment started (what its JSON reports)
+const snapshotCfg = () => ({
+  camera: settings.camera, actual: Object.assign({}, actual),
+  resolution: settings.resolution, fps: settings.fps, bitrateMbps: settings.bitrateMbps,
+  audio: !!(stream && stream.getAudioTracks().length),
+  sensorRateHz: settings.sensorRateHz, format: settings.format,
+});
+
 function beginSegment() {
-  if (!recording || !stream) return;
+  if (!recording) return;
+  if (!stream) { toast('Camera lost — recording stopped'); stopRecording(true); return; }
   const mime = pickMime();
-  lastMime = mime;
+  const cfg = snapshotCfg();
   let rec;
   try {
     rec = new MediaRecorder(stream, {
       mimeType: mime || undefined,
-      videoBitsPerSecond: Math.round(settings.bitrateMbps * 1e6),
+      videoBitsPerSecond: Math.round(cfg.bitrateMbps * 1e6),
       audioBitsPerSecond: 128000,
     });
   } catch (e) {
@@ -333,17 +373,30 @@ function beginSegment() {
   // per-segment context: everything this segment gathers lives on `ev`,
   // so a late/duplicate onstop from an older recorder can never corrupt
   // or re-save another segment's data.
-  const ev = { chunks: [], frames: [], samples: [], gpsFixes: [] };
   const myStart = Date.now();
+  const seg = segIndex + 1;
+  const ev = {
+    sess: session, seg, base: `${session.base}_seg${pad2(seg)}`, start: myStart, cfg, mime: '',
+    chunks: [], frames: [], samples: [], gpsFixes: [],
+    chain: null, uri: null, bytes: 0, failed: false, sealed: false, waitFrom: 0,
+  };
   recorder = rec;
   active = ev;
   segSaved = false;
   lastSegStart = myStart;
-  segIndex++;
+  segIndex = seg;
   segWall0 = myStart;
   segDeadline = settings.segSeconds > 0 ? myStart + settings.segSeconds * 1000 : Infinity;
+  sampleIntervalMs = 1000 / Math.max(5, cfg.sensorRateHz);
 
-  rec.ondataavailable = (e) => { if (e.data && e.data.size) ev.chunks.push(e.data); };
+  rec.ondataavailable = (e) => {
+    if (!e.data || !e.data.size || ev.sealed) return;
+    if (!ev.chain) { ev.chunks.push(e.data); return; }
+    // native: stream each chunk out as it arrives, strictly in order
+    const blob = e.data;
+    ev.bytes += blob.size;
+    ev.chain = ev.chain.then(() => streamBlob(ev, blob)).catch((err) => streamFail(ev, err));
+  };
   rec.onstop = () => onSegmentStop(myStart, rec, ev);
   rec.onerror = () => {
     if (recorder !== rec) return;   // stale recorder — ignore
@@ -358,6 +411,13 @@ function beginSegment() {
     stopRecording(true);
     return;
   }
+  ev.mime = rec.mimeType || mime || 'video/mp4';
+  const P = PLUGINS();
+  if (P && P.FileSave) {
+    ev.chain = P.FileSave.insert({ name: `${ev.base}.${extFor(ev.mime)}`, mime: ev.mime, subDir: 'GyroCam' })
+      .then((r) => { ev.uri = r.uri; })
+      .catch((err) => streamFail(ev, err));
+  }
   firstFrameMedia = null;
   lastSampleAt = 0;
   segmentOpen = true;
@@ -367,58 +427,72 @@ function beginSegment() {
 function cycleSegment() {
   if (!recording || settings.segSeconds <= 0) return;
   if (cycling) return;
-  if (!recorder || recorder.state === 'inactive') { beginSegment(); return; }
+  if (!recorder || recorder.state === 'inactive') {
+    // an inactive recorder with an open segment is awaiting onstop (watchdog's job)
+    if (!segmentOpen) beginSegment();
+    return;
+  }
   cycling = true;
-  stopMode = 'cycle';
-  try { recorder.stop(); } catch (e) { cycling = false; beginSegment(); }
+  try { recorder.stop(); } catch (e) { onSegmentStop(lastSegStart, recorder, active); }
 }
 
-async function onSegmentStop(myStart, rec, ev) {
+function onSegmentStop(myStart, rec, ev) {
   // accept only the current segment's stop; a late/duplicate stop of an
   // already-replaced recorder must not re-save or clear the new one
   if (!ev || rec !== recorder || myStart !== lastSegStart) return;
   if (segSaved) return;
   segSaved = true;
 
+  ev.sealed = true;   // chunks arriving from here on are dropped
+  ev.dur = Math.max(0, (Date.now() - myStart) / 1000);
   segmentOpen = false;
   active = null;
-  const wasCycle = stopMode === 'cycle';
-  stopMode = null;
   cycling = false;
 
-  const doneSeg = segIndex;
-  const doneBase = `${sessionBase}_seg${pad2(doneSeg)}`;
-  const doneChunks = ev.chunks;
-  const doneFrames = ev.frames;
-  const doneSamples = ev.samples;
-  const doneGps = ev.gpsFixes;
-  const startedAt = new Date(myStart).toISOString();
-  const dur = Math.max(0, (Date.now() - myStart) / 1000);
-
-  try {
-    await saveSegment(doneBase, doneChunks, doneFrames, doneSamples, doneGps, startedAt, dur, doneSeg);
-  } catch (err) {
-    console.error('GyroCam: saving segment failed', err);
-    toast('Could not save this segment: ' + (err && err.message ? err.message : err), 4200);
-  }
-
-  if (!recording) { finishStopUi(); return; }
-  if (wasCycle) beginSegment();
+  const sess = ev.sess;
+  queueSave(ev);
+  // roll straight on (cycle, recorder error, watchdog) — the save above
+  // finalises in the background
+  if (recording && sess.gen === sessionGen) beginSegment();
+  else if (!recording) finishStopUi(sess);
+  renderHud();
 }
 
-async function startRecording() {
+// watchdog: onstop never arrived — save what the segment gathered, move on
+function recoverSegment() {
+  const rec = recorder;
+  toast('Recorder stalled — starting a new segment');
+  onSegmentStop(lastSegStart, rec, active);
+  try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ }
+}
+
+function queueSave(ev) {
+  const p = saveQueue.then(() => saveSegment(ev)).catch((err) => {
+    console.error('GyroCam: saving segment failed', err);
+    toast('Could not save this segment: ' + (err && err.message ? err.message : err), 4200);
+  });
+  saveQueue = p;
+  ev.sess.saved = p;   // the queue is serial: the last save of a session settles last
+  return p;
+}
+
+function startRecording() {
   if (recording) return;
   if (!stream) { toast('Camera not ready yet'); return; }
   if (!window.MediaRecorder) { toast('MediaRecorder is unavailable in this WebView'); return; }
 
+  // the previous take's final onstop is still pending: save it now
+  if (active && recorder) onSegmentStop(lastSegStart, recorder, active);
+
   recording = true;
-  sessionBytes = 0; sessionSegs = 0; segIndex = 0;
+  sessionGen++;
+  session = { gen: sessionGen, base: sessionId(), bytes: 0, segs: 0, saved: Promise.resolve(), uiDone: false };
+  segIndex = 0;
+  cycling = false;
   capToastShown = false;
-  sessionBase = sessionId();
-  stopUiDone = false;
-  sampleIntervalMs = 1000 / Math.max(5, settings.sensorRateHz);
 
   beginSegment();
+  if (!recording) return;   // recorder failed to start
   if (hudTimer) clearInterval(hudTimer);
   hudTimer = setInterval(tick, 250);
   tick();
@@ -428,42 +502,55 @@ async function startRecording() {
 function stopRecording(silent) {
   if (!recording) return;
   recording = false;
-  stopMode = 'stop';
   if (hudTimer) { clearInterval(hudTimer); hudTimer = 0; }
-  if (recorder && recorder.state !== 'inactive') {
-    try { recorder.stop(); } catch (e) { onSegmentStop(lastSegStart, recorder, active); }
-  } else if (active) {
-    // recorder already dead: run the save path manually
-    onSegmentStop(lastSegStart, recorder, active);
+  const rec = recorder, ev = active, start = lastSegStart;
+  if (ev && rec && rec.state !== 'inactive') {
+    try { rec.stop(); } catch (e) { onSegmentStop(start, rec, ev); }
+    // onstop normally lands first (guards make this a no-op); if lost, save anyway
+    setTimeout(() => onSegmentStop(start, rec, ev), 4000);
+  } else if (ev) {
+    // recorder already inactive: its last dataavailable/onstop may still be
+    // queued — give them a moment before running the save path manually
+    setTimeout(() => onSegmentStop(start, rec, ev), 1000);
   } else {
-    finishStopUi();
+    try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ }
+    finishStopUi(session);
   }
+  renderHud();
 }
 
 function tick() {
   if (!recording) return;
   const now = Date.now();
-  if (settings.segSeconds > 0 && segmentOpen && now >= segDeadline) { cycleSegment(); return; }
-  // watchdog: a stop that never fired, or a stalled recorder
-  if (settings.segSeconds > 0 && !segmentOpen && recorder && recorder.state === 'recording' && now > segDeadline + 4000) { cycleSegment(); return; }
-  if (segmentOpen && recorder && recorder.state === 'inactive' && now > segDeadline + 4000) { beginSegment(); return; }
+  if (segmentOpen && active && recorder && (cycling || recorder.state === 'inactive')) {
+    // a stop is pending (cycle or recorder died); recover if onstop is lost
+    if (!active.waitFrom) active.waitFrom = now;
+    else if (now - active.waitFrom > 4000) recoverSegment();
+  } else if (settings.segSeconds > 0 && segmentOpen && now >= segDeadline) {
+    cycleSegment();
+  }
   renderHud();
 }
 
-function finishStopUi() {
-  if (stopUiDone) return;
-  stopUiDone = true;
-  segmentOpen = false;
-  recorder = null; active = null;
+async function finishStopUi(sess) {
+  if (!sess || sess.uiDone) return;
+  sess.uiDone = true;
+  if (sess === session && !recording) { segmentOpen = false; recorder = null; active = null; cycling = false; }
   renderHud();
-  if (sessionSegs > 0) {
-    toast(`Saved ${sessionSegs} segment${sessionSegs === 1 ? '' : 's'} · ${fmtMB(sessionBytes)} in Movies/GyroCam`, 3600);
+  await sess.saved;   // report totals only once every save of the take landed
+  if (sess.gen !== sessionGen || recording) return;   // a new take started meanwhile
+  renderHud();
+  if (sess.segs > 0) {
+    toast(`Saved ${sess.segs} segment${sess.segs === 1 ? '' : 's'} · ${fmtMB(sess.bytes)} in Movies/GyroCam`, 3600);
   } else {
     toast('Nothing saved — segments were empty or saving failed', 3600);
   }
+  if (camDirty) { camDirty = false; startCamera(); }
 }
 
 /* ------------------------------ file writing ------------------------------ */
+const SLICE = 6 * 1024 * 1024; // 6 MB slices -> 8 MB base64 payloads
+
 function sliceToBase64(blob, start, end) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
@@ -471,6 +558,34 @@ function sliceToBase64(blob, start, end) {
     fr.onerror = () => reject(fr.error);
     fr.readAsDataURL(blob.slice(start, end));
   });
+}
+
+async function deleteUri(uri) {
+  const P = PLUGINS();
+  if (!uri || !(P && P.FileSave)) return;
+  try { await P.FileSave.delete({ uri }); } catch (e) { /* already gone */ }
+}
+
+// append one recorder chunk to the segment's open native video file
+async function streamBlob(ev, blob) {
+  const P = PLUGINS();
+  for (let off = 0; off < blob.size; off += SLICE) {
+    if (ev.failed || !ev.uri) return;
+    const b64 = await sliceToBase64(blob, off, Math.min(off + SLICE, blob.size));
+    if (ev.failed) return;
+    await P.FileSave.append({ uri: ev.uri, b64, close: false });
+  }
+}
+
+// a streamed write failed: say so once, stop sending, drop the partial file
+function streamFail(ev, err) {
+  if (ev.failed) return;
+  ev.failed = true;
+  console.error('GyroCam: streaming video failed', err);
+  toast('Video write failed — this segment is lost: ' + (err && err.message ? err.message : err), 4200);
+  const uri = ev.uri;
+  ev.uri = null;
+  deleteUri(uri);
 }
 
 async function writeNative(blob, name, mime) {
@@ -487,17 +602,21 @@ async function writeNative(blob, name, mime) {
     return null;
   }
   const { uri } = await P.FileSave.insert({ name, mime, subDir: 'GyroCam' });
-  const CHUNK = 6 * 1024 * 1024; // 6 MB slices -> 8 MB base64 payloads
-  if (blob.size === 0) {
-    await P.FileSave.append({ uri, b64: '', close: true });
-  } else {
-    for (let off = 0; off < blob.size; off += CHUNK) {
-      const end = Math.min(off + CHUNK, blob.size);
-      const b64 = await sliceToBase64(blob, off, end);
-      await P.FileSave.append({ uri, b64, close: off + CHUNK >= blob.size });
+  try {
+    if (blob.size === 0) {
+      await P.FileSave.append({ uri, b64: '', close: true });
+    } else {
+      for (let off = 0; off < blob.size; off += SLICE) {
+        const end = Math.min(off + SLICE, blob.size);
+        const b64 = await sliceToBase64(blob, off, end);
+        await P.FileSave.append({ uri, b64, close: off + SLICE >= blob.size });
+      }
     }
+    await P.FileSave.markDone({ uri });
+  } catch (err) {
+    await deleteUri(uri);   // don't leave a half-written file outside the ledger
+    throw err;
   }
-  await P.FileSave.markDone({ uri });
   return uri;
 }
 
@@ -515,23 +634,23 @@ function nearestIdx(events, t, maxGap) {
   return i;
 }
 
-function buildJson(base, videoName, mime, segFrames, segSamples, segGps, startedAt, dur, doneSeg) {
+function buildJson(sessBase, videoName, mime, cfg, segFrames, segSamples, segGps, startedAt, dur, doneSeg) {
   return JSON.stringify({
     format: 'gyrocam-sensors',
     version: 1,
-    app: 'GyroCam 1.0.0',
-    session: sessionBase,
+    app: 'GyroCam ' + APP_VERSION,
+    session: sessBase,
     segment: doneSeg,
     video_file: videoName,
     started_at: startedAt,
     duration_s: +dur.toFixed(2),
-    camera: { selected: settings.camera, actual: actual },
+    camera: { selected: cfg.camera, actual: cfg.actual },
     video_settings: {
-      resolution: settings.resolution, fps: settings.fps,
-      bitrate_mbps: settings.bitrateMbps, audio: settings.audio, mime,
+      resolution: cfg.resolution, fps: cfg.fps,
+      bitrate_mbps: cfg.bitrateMbps, audio: cfg.audio, mime,
     },
     sensors: {
-      requested_rate_hz: settings.sensorRateHz,
+      requested_rate_hz: cfg.sensorRateHz,
       received_samples: segSamples.length,
       units: {
         t: 'ms since segment start (wall clock)',
@@ -566,44 +685,65 @@ function buildCsv(segFrames, segSamples, segGps) {
   return rows.join('\n') + '\n';
 }
 
-async function saveSegment(base, blobParts, segFrames, segSamples, segGps, startedAt, dur, doneSeg) {
-  // prefer the recorder's declared mime; fall back to the chosen candidate,
-  // and only then to a generic container the Blob constructor accepts
-  const mime = (recorder && recorder.mimeType) || lastMime || 'video/mp4';
-  const ext = extFor(mime);
-  const videoBlob = new Blob(blobParts, { type: mime });
+async function saveSegment(ev) {
+  const P = PLUGINS();
+  const cfg = ev.cfg;
+  const mime = ev.mime || 'video/mp4';
+  const videoName = `${ev.base}.${extFor(mime)}`;
   const uris = [];
   let wrote = 0;
+  try {
+    if (ev.chain) {
+      // native: the video was streamed while recording — let the queued
+      // appends land, then close and publish it
+      await ev.chain;
+      if (ev.failed) {
+        /* already reported and deleted by streamFail */
+      } else if (ev.bytes === 0) {
+        await deleteUri(ev.uri);
+        toast('Empty segment skipped (encoder produced no data)');
+      } else {
+        try {
+          await P.FileSave.append({ uri: ev.uri, b64: '', close: true });
+          await P.FileSave.markDone({ uri: ev.uri });
+        } catch (err) { await deleteUri(ev.uri); throw err; }
+        uris.push(ev.uri);
+        wrote += ev.bytes;
+        ev.sess.segs++;
+      }
+    } else {
+      // browser fallback: the segment was buffered in memory
+      const videoBlob = new Blob(ev.chunks, { type: mime });
+      ev.chunks = [];
+      if (videoBlob.size > 0) {
+        const vUri = await writeNative(videoBlob, videoName, mime);
+        if (vUri) uris.push(vUri);
+        wrote += videoBlob.size;
+        ev.sess.segs++;
+      } else {
+        toast('Empty segment skipped (encoder produced no data)');
+      }
+    }
 
-  // video (skip empty segments — encoder produced nothing)
-  if (videoBlob.size > 0) {
-    const videoName = `${base}.${ext}`;
-    const vUri = await writeNative(videoBlob, videoName, mime);
-    if (vUri) uris.push(vUri);
-    wrote += videoBlob.size;
-    sessionSegs++;
-  } else {
-    toast('Empty segment skipped (encoder produced no data)');
+    // sensor logs
+    const startedAt = new Date(ev.start).toISOString();
+    if (cfg.format !== 'csv') {
+      const text = buildJson(ev.sess.base, videoName, mime, cfg, ev.frames, ev.samples, ev.gpsFixes, startedAt, ev.dur || 0, ev.seg);
+      const jUri = await writeNative(new Blob([text], { type: 'application/json' }), `${ev.base}.json`, 'application/json');
+      if (jUri) uris.push(jUri);
+      wrote += text.length;
+    }
+    if (cfg.format !== 'json') {
+      const text = buildCsv(ev.frames, ev.samples, ev.gpsFixes);
+      const cUri = await writeNative(new Blob([text], { type: 'text/csv' }), `${ev.base}.csv`, 'text/csv');
+      if (cUri) uris.push(cUri);
+      wrote += text.length;
+    }
+  } finally {
+    // whatever made it to disk goes into the ledger, so retention can reach it
+    if (wrote > 0 || uris.length) ledgerAdd({ ts: Date.now(), base: ev.base, bytes: wrote, uris });
+    ev.sess.bytes += wrote;
   }
-
-  // sensor logs
-  const wantJson = settings.format !== 'csv';
-  const wantCsv = settings.format !== 'json';
-  if (wantJson) {
-    const text = buildJson(base, `${base}.${ext}`, mime, segFrames, segSamples, segGps, startedAt, dur, doneSeg);
-    const jUri = await writeNative(new Blob([text], { type: 'application/json' }), `${base}.json`, 'application/json');
-    if (jUri) uris.push(jUri);
-    wrote += text.length;
-  }
-  if (wantCsv) {
-    const text = buildCsv(segFrames, segSamples, segGps);
-    const cUri = await writeNative(new Blob([text], { type: 'text/csv' }), `${base}.csv`, 'text/csv');
-    if (cUri) uris.push(cUri);
-    wrote += text.length;
-  }
-
-  ledgerAdd({ ts: Date.now(), base, bytes: wrote, uris });
-  sessionBytes += wrote;
   await runRetention();
 }
 
@@ -641,9 +781,11 @@ function renderHud() {
     : 'seg —';
 
   $('resInfo').textContent = actual.w
-    ? `${actual.w}×${actual.h}@${actual.fps} · ${settings.bitrateMbps} Mb/s`
+    ? `${actual.w}×${actual.h}@${actual.fps} · ${active ? active.cfg.bitrateMbps : settings.bitrateMbps} Mb/s`
     : '—';
 
+  const now = Date.now();
+  while (rateWin.length && now - rateWin[0] > 1000) rateWin.shift();   // sensors may have gone quiet
   $('imuInfo').textContent = `IMU ${segmentOpen ? (rateWin.length || '—') : '—'} Hz`;
 
   const gp = $('gpsInfo');
@@ -701,18 +843,18 @@ function applySetting(key) {
       break;
     case 'resolution':
     case 'fps':
-      if (recording) toast('Applied when you stop recording');
-      else if (stream) startCamera();
-      break;
     case 'audio':
-      if (recording) toast('Audio applies to the next recording');
+      // the camera can't restart under a running recorder: do it once the take ends
+      if (recording) { camDirty = true; toast((key === 'audio' ? 'Microphone' : 'Camera') + ' change applies when you stop recording'); }
       else if (stream) startCamera();
       break;
     case 'mirror':
       $('preview').classList.toggle('mirror', settings.camera === 'user' && settings.mirror);
       break;
     case 'sensorRateHz':
-      sampleIntervalMs = 1000 / Math.max(5, settings.sensorRateHz);
+      // mid-take the rate is per segment (beginSegment), matching its JSON
+      if (!recording) sampleIntervalMs = 1000 / Math.max(5, settings.sensorRateHz);
+      else toast(settings.segSeconds > 0 ? 'Sensor rate applies from the next segment' : 'Sensor rate applies to the next recording');
       break;
     case 'segSeconds':
       if (recording && segmentOpen) {
@@ -727,7 +869,7 @@ function applySetting(key) {
       syncGps();
       break;
     case 'bitrateMbps':
-      if (recording) toast('Bitrate applies to the next segment');
+      if (recording) toast(settings.segSeconds > 0 ? 'Bitrate applies from the next segment' : 'Bitrate applies to the next recording');
       break;
     default:
       break;
@@ -750,25 +892,40 @@ function bindSettings() {
     ['set-gps', 'gps', 'checked'],
   ];
   for (const [id, key, kind] of map) {
+    // retention sliders delete files: update the label while dragging,
+    // prune only once the value is committed
+    const onCommit = key === 'keepSegs' || key === 'maxGB';
     $(id).addEventListener('input', () => {
       const el = $(id);
+      if (key === 'camera' && recording) {
+        el.value = settings.camera;
+        toast('Stop recording before switching cameras');
+        return;
+      }
       if (kind === 'checked') settings[key] = el.checked;
       else if (kind === 'int') settings[key] = parseInt(el.value, 10);
       else if (kind === 'float') settings[key] = parseFloat(el.value);
       else settings[key] = el.value;
       persistSettings();
       syncInputs();
-      applySetting(key);
+      if (onCommit) renderHud(); else applySetting(key);
     });
+    if (onCommit) $(id).addEventListener('change', () => applySetting(key));
   }
 }
 
 /* ------------------------------ sheet open/close ------------------------------ */
-function openSheet() { $('sheet').hidden = false; $('sheetBackdrop').hidden = false; requestAnimationFrame(() => { $('sheet').classList.add('show'); $('sheetBackdrop').classList.add('show'); }); }
+let sheetHideT = 0;
+function openSheet() {
+  clearTimeout(sheetHideT);   // a close still fading out must not hide the reopened sheet
+  $('sheet').hidden = false; $('sheetBackdrop').hidden = false;
+  requestAnimationFrame(() => { $('sheet').classList.add('show'); $('sheetBackdrop').classList.add('show'); });
+}
 function closeSheet() {
   $('sheet').classList.remove('show');
   $('sheetBackdrop').classList.remove('show');
-  setTimeout(() => { $('sheet').hidden = true; $('sheetBackdrop').hidden = true; }, 280);
+  clearTimeout(sheetHideT);
+  sheetHideT = setTimeout(() => { $('sheet').hidden = true; $('sheetBackdrop').hidden = true; }, 280);
 }
 
 /* ------------------------------ buttons ------------------------------ */
@@ -782,7 +939,7 @@ function bindButtons() {
   $('btnMic').addEventListener('click', () => {
     settings.audio = !settings.audio;
     persistSettings(); syncInputs(); applySetting('audio');
-    toast(settings.audio ? 'Microphone on' : 'Microphone off');
+    if (!recording) toast(settings.audio ? 'Microphone on' : 'Microphone off');
   });
   $('btnSettings').addEventListener('click', openSheet);
   $('btnCloseSheet').addEventListener('click', closeSheet);

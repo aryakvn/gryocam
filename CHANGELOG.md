@@ -4,6 +4,41 @@ All notable changes to GyroCam are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+
+- Segments no longer leave a gap of several seconds between them: the next
+  segment starts as soon as the previous recorder stops, and video is
+  streamed to storage while recording instead of being buffered in memory
+  (single-file takes could run out of memory).
+- A recorder error, or an `onstop` that never fires, no longer stalls the
+  take: the session rolls to a new segment and the abandoned segment is saved.
+- Stopping and immediately restarting during a save no longer leaves an
+  orphaned recorder running or reports wrong totals; the stop toast waits
+  for every save of its own take.
+- The last chunk is no longer lost when stopping a recorder that has
+  already gone inactive.
+- Dragging the retention sliders no longer deletes recordings mid-drag;
+  retention runs when the slider is released.
+- Failed writes no longer leave half-written files that retention can't
+  reach.
+- Camera, resolution, fps and microphone changes made while recording are
+  applied when recording stops; the camera selector is reverted while
+  recording. The sensor JSON reports the settings each segment was actually
+  recorded with, and the codec choice follows the stream's real audio tracks.
+- Rapid camera switches no longer leak a camera stream.
+- A camera disconnect while recording now stops the take instead of hanging.
+- Turning GPS off while it is starting no longer leaves a watch running.
+- Toasts and the settings sheet are no longer hidden by a leftover timer;
+  the IMU rate no longer goes stale when sensors stop.
+- Saving on Android 8/9 now requests the storage permission at runtime.
+- The screen stays on while the app is open, so recording doesn't stop when
+  the screen times out.
+- Deleting a file on Android 8/9 no longer leaves a broken gallery entry;
+  deleting a file that is still being written closes it first.
+- The sensor JSON `app` field reports the real version.
+
 ## [1.0.1] — 2026-12-08
 
 ### Fixed
