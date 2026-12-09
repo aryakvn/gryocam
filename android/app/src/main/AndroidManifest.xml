@@ -43,7 +43,7 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
-    <!-- Legacy Android (<= 10) writes videos under Movies/ for the FileSave plugin -->
+    <!-- Legacy Android (<= 9, API 28) writes videos under Movies/ for the FileSave plugin; requested at runtime by FileSave -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.VIBRATE" />
