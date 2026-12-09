@@ -21,7 +21,7 @@ const PLUGINS = () => {
   return null;
 };
 
-const APP_VERSION = '1.0.5';
+const APP_VERSION = '1.0.6';
 
 function toast(msg, ms) {
   const el = $('toast');
