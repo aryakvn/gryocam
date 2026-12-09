@@ -40,6 +40,7 @@ const DEFAULTS = {
   resolution: '1080p',
   fps: 30,
   bitrateMbps: 12,
+  videoFormat: 'webm',     // 'webm' (VP8) | 'mp4' (H.264: always the phone's hardware encoder)
   audio: false,
   mirror: true,            // mirror front-camera preview (display only)
   format: 'both',          // sensor log format: 'both' | 'json' | 'csv'
@@ -391,17 +392,33 @@ async function syncGps() {
 }
 
 /* ------------------------------ recording ------------------------------ */
-function pickMime() {
+// MP4 is the riskier choice on Android: there is no software H.264 encoder, so
+// it always runs on the phone's hardware encoder, and on some phones the
+// WebView's MP4 recorder crashes a few seconds into a take
+function pickMime(format) {
   if (!window.MediaRecorder) return '';
   // decide from what the stream really carries (mic may have been denied)
   const hasAudio = !!(stream && stream.getAudioTracks().length);
-  const cands = hasAudio
-    ? ['video/mp4;codecs=avc1.64003E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-    : ['video/mp4;codecs=avc1.64003E', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+  const webm = hasAudio
+    ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
+    : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
+  const mp4 = hasAudio
+    ? ['video/mp4;codecs=avc1.64003E,mp4a.40.2', 'video/mp4']
+    : ['video/mp4;codecs=avc1.64003E', 'video/mp4'];
+  // the chosen format first, the other as a fallback (Safari has no WebM)
+  const cands = format === 'mp4' ? mp4.concat(webm) : webm.concat(mp4);
   for (const m of cands) { try { if (MediaRecorder.isTypeSupported(m)) return m; } catch (e) { /* ignore */ } }
   return '';
 }
 const extFor = (mime) => /mp4/i.test(mime || '') ? 'mp4' : 'webm';
+const FORMAT_NAMES = { webm: 'WebM · VP8', mp4: 'MP4 · H.264' };
+
+// fire-and-forget call to the native CrashGuard plugin (absent in a browser)
+function crashGuard(method, args) {
+  const P = PLUGINS();
+  if (!P || !P.CrashGuard) return;
+  try { Promise.resolve(P.CrashGuard[method](args || {})).catch(() => { /* ignore */ }); } catch (e) { /* ignore */ }
+}
 
 function sessionId() {
   const d = new Date();
@@ -414,6 +431,7 @@ function sessionId() {
 const snapshotCfg = () => ({
   camera: settings.camera, actual: Object.assign({}, actual),
   resolution: settings.resolution, fps: settings.fps, bitrateMbps: settings.bitrateMbps,
+  videoFormat: settings.videoFormat,
   audio: !!(stream && stream.getAudioTracks().length),
   sensorRateHz: settings.sensorRateHz, format: settings.format,
 });
@@ -421,8 +439,8 @@ const snapshotCfg = () => ({
 function beginSegment() {
   if (!recording) return;
   if (!stream) { toast('Camera lost — recording stopped'); stopRecording(true); return; }
-  const mime = pickMime();
   const cfg = snapshotCfg();
+  const mime = pickMime(cfg.videoFormat);
   let rec;
   try {
     rec = new MediaRecorder(stream, {
@@ -475,7 +493,16 @@ function beginSegment() {
     return;
   }
   ev.mime = rec.mimeType || mime || 'video/mp4';
-  ev.video = openSink(`${ev.base}.${extFor(ev.mime)}`, ev.mime, 'Video write failed — this segment is lost');
+  const fmt = extFor(ev.mime);
+  if (fmt !== cfg.videoFormat && !session.fmtWarned) {
+    // the chosen format isn't available here: say so rather than switch silently
+    session.fmtWarned = true;
+    toast(`${FORMAT_NAMES[cfg.videoFormat] || cfg.videoFormat} isn’t available here — recording ${FORMAT_NAMES[fmt]}`, 4200);
+  }
+  // if the app dies during this segment, the next launch learns which format was recording
+  crashGuard('arm', { format: fmt });
+  // MediaStore gets the bare type ("video/webm", not "video/webm;codecs=vp8")
+  ev.video = openSink(`${ev.base}.${fmt}`, ev.mime.split(';')[0], 'Video write failed — this segment is lost');
   // sensor logs are written while recording too (see flushLog), so a long
   // take never holds its whole log in memory
   if (cfg.format !== 'csv') {
@@ -565,7 +592,7 @@ function startRecording() {
   if (hudTimer) clearInterval(hudTimer);
   hudTimer = setInterval(tick, 250);
   tick();
-  toast('Recording — files go to Movies/GyroCam');
+  if (!session.fmtWarned) toast('Recording — files go to Movies/GyroCam');   // else keep the format notice up
 }
 
 function stopRecording(silent) {
@@ -615,7 +642,7 @@ async function finishStopUi(sess) {
   if (!sess || sess.uiDone) return;
   sess.uiDone = true;
   if (sess === session && !recording) { segmentOpen = false; recorder = null; active = null; cycling = false; }
-  if (!recording) setMotion(false);
+  if (!recording) { setMotion(false); crashGuard('disarm'); }   // the last recorder has stopped cleanly
   renderHud();
   await sess.saved;   // report totals only once every save of the take landed
   if (sess.gen !== sessionGen || recording) return;   // a new take started meanwhile
@@ -1018,6 +1045,7 @@ function syncInputs() {
   $('set-fps').value = String(settings.fps);
   $('set-bitrate').value = String(settings.bitrateMbps);
   $('v-bitrate').textContent = settings.bitrateMbps + ' Mb/s';
+  $('set-video-format').value = settings.videoFormat;
   $('set-audio').checked = !!settings.audio;
   $('set-mirror').checked = !!settings.mirror;
   $('set-format').value = settings.format;
@@ -1077,8 +1105,11 @@ function applySetting(key) {
       syncGps();
       break;
     case 'bitrateMbps':
-      if (recording) toast(settings.segSeconds > 0 ? 'Bitrate applies from the next segment' : 'Bitrate applies to the next recording');
+    case 'videoFormat': {
+      const what = key === 'bitrateMbps' ? 'Bitrate' : 'Video format';
+      if (recording) toast(settings.segSeconds > 0 ? `${what} applies from the next segment` : `${what} applies to the next recording`);
       break;
+    }
     default:
       break;
   }
@@ -1091,6 +1122,7 @@ function bindSettings() {
     ['set-resolution', 'resolution', 'value'],
     ['set-fps', 'fps', 'int'],
     ['set-bitrate', 'bitrateMbps', 'int'],
+    ['set-video-format', 'videoFormat', 'value'],
     ['set-audio', 'audio', 'checked'],
     ['set-mirror', 'mirror', 'checked'],
     ['set-format', 'format', 'value'],
@@ -1194,6 +1226,39 @@ async function ensurePermissions() {
 
 window.addEventListener('pageshow', () => { renderHud(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStorage(); });
+
+/* ------------------------------ crash recovery ------------------------------ */
+// Native notes the video format while a take runs (crashGuard 'arm'). If the
+// previous run crashed mid-take, the recorder's format is the prime suspect:
+// switch to the other one, unless that has crashed before too. Resolves to a
+// message for the user, or ''.
+const BAD_FORMATS_KEY = 'gyrocam.badFormats.v1';
+
+async function checkLastExit() {
+  const P = PLUGINS();
+  if (!P || !P.CrashGuard) return '';
+  let r = null;
+  try { r = await P.CrashGuard.lastExit(); } catch (e) { return ''; }
+  const cause = r && r.cause, fmt = r && r.format;
+  if (!cause) return '';
+  if (!fmt) return cause === 'renderer-killed' ? '' : 'GyroCam restarted after a crash';
+  if (cause === 'renderer-killed') return 'Android closed GyroCam during the last recording (low on memory?)';
+
+  let bad;
+  try { bad = JSON.parse(localStorage.getItem(BAD_FORMATS_KEY) || '[]'); } catch (e) { bad = null; }
+  if (!Array.isArray(bad)) bad = [];
+  if (!bad.includes(fmt)) bad.push(fmt);
+  localStorage.setItem(BAD_FORMATS_KEY, JSON.stringify(bad));
+  const other = fmt === 'mp4' ? 'webm' : 'mp4';
+  const name = FORMAT_NAMES[fmt] || fmt;
+  if (settings.videoFormat === fmt && !bad.includes(other)) {
+    settings.videoFormat = other;
+    persistSettings();
+    syncInputs();
+    return `The last recording crashed with ${name}. Switched to ${FORMAT_NAMES[other]} (Settings → Video format)`;
+  }
+  return `The last recording crashed with ${name}` + (bad.includes(other) ? `, and ${FORMAT_NAMES[other]} has crashed before too` : '');
+}
 
 /* ------------------------------ onboarding ------------------------------ */
 // Splash, then (first launch, or while a required grant is missing) a
@@ -1299,6 +1364,7 @@ function runOnboarding() {
 }
 
 (async function init() {
+  const exitNote = checkLastExit();   // early: a format switch must land before the first take
   bindButtons();
   bindSettings();
   syncInputs();
@@ -1308,5 +1374,7 @@ function runOnboarding() {
   await runOnboarding();
   $('hud').hidden = false;
   syncGps();
-  startCamera();
+  await startCamera();
+  const note = await exitNote;   // after the camera's own toasts, so this one stays up
+  if (note) toast(note, 6000);
 })();

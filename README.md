@@ -12,8 +12,9 @@ an Android app and a tiny native plugin saves files to public storage.
 ## Features
 
 - 🎥 **High-quality recording** — rear or front camera; 2160p/1440p/1080p/720p/480p,
-  15–60 fps, 2–80 Mb/s bitrate. The app requests what you set and shows what the
-  camera actually delivers (device caps are reported, never silently ignored).
+  15–60 fps, 2–80 Mb/s bitrate, WebM (VP8) or MP4 (H.264). The app requests
+  what you set and shows what the camera actually delivers (device caps are
+  reported, never silently ignored).
 - 🧭 **Motion logging** — accelerometer + gyro at 5–100 Hz. Two formats per
   segment, switchable in Settings:
   - `*_seg01.json` — structured: settings, camera capabilities, `samples[]`,
@@ -58,10 +59,10 @@ Files land in **`Movies/GyroCam`** (videos) and **`Documents/GyroCam`** (sensor
 logs) — visible in any gallery or file manager. A session looks like:
 
 ```
-20261208_142233_R_seg01.mp4
+20261208_142233_R_seg01.webm    (.mp4 with the MP4 video format)
 20261208_142233_R_seg01.json
 20261208_142233_R_seg01.csv
-20261208_142233_R_seg02.mp4   …
+20261208_142233_R_seg02.webm   …
 ```
 
 ## Sensor log formats
@@ -72,7 +73,7 @@ logs) — visible in any gallery or file manager. A session looks like:
 {
   "format": "gyrocam-sensors", "version": 1,
   "session": "20261208_142233_R", "segment": 1,
-  "video_file": "20261208_142233_R_seg01.mp4",
+  "video_file": "20261208_142233_R_seg01.webm",
   "video_settings": { "resolution": "1080p", "fps": 30, "bitrate_mbps": 12 },
   "sensors": {
     "requested_rate_hz": 50,
@@ -144,6 +145,7 @@ Requires JDK 21 and an Android SDK with platform 37.
 | Resolution | 480p → 2160p | 1080p |
 | Frame rate | 15 / 24 / 30 / 60 | 30 |
 | Bitrate | 2–80 Mb/s | 12 |
+| Video format | WebM (VP8) / MP4 (H.264) | WebM |
 | Microphone | on / off | off |
 | Log format | JSON / CSV / both | both |
 | Sensor rate | 5–100 Hz | 50 |
@@ -162,9 +164,13 @@ camera/bitrates take effect on the next segment.
 - `devicemotion` on Android Chromium delivers accelerometer-including-gravity
   and rotation-rate at the platform rate (typically 50–60 Hz, some phones
   cap at 100 Hz); the HUD shows the achieved rate.
-- The WebView's MediaRecorder produces `video/mp4` on modern Android; a few
-  devices fall back to WebM, in which case clips get the `.webm` extension and
-  are tagged as such in the JSON header.
+- Videos are WebM (VP8) by default. MP4 (H.264) is available in Settings,
+  but on Android it always runs on the phone's hardware encoder, and on some
+  phones the WebView's MP4 recorder crashes a few seconds into a recording.
+  If the app crashes during a recording, the next launch switches to the other
+  format and says so. If the chosen format isn't available, the other one is
+  recorded and the app says so. The JSON header's `mime` is always the actual
+  format.
 - Background recording: Android pauses the camera when the app is backgrounded,
   so keep GyroCam in the foreground while driving (screen-on, e.g. mounted).
 

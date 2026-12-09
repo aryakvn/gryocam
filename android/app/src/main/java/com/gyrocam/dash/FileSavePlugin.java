@@ -100,6 +100,14 @@ public class FileSavePlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         if (pipeWriter != null) pipeWriter.shutdown();
+        // the activity is going (Back, or rebuilt after a WebView crash) while the
+        // process lives on: close files still being written so their descriptors
+        // don't leak. Their MediaStore rows stay pending, as after an app crash.
+        for (OutputStream os : streams.values()) {
+            try { os.close(); } catch (IOException ignored) { }
+        }
+        streams.clear();
+        legacyFiles.clear();
         super.handleOnDestroy();
     }
 

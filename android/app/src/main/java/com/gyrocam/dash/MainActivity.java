@@ -18,6 +18,8 @@ public class MainActivity extends BridgeActivity {
         extras.add(FileSavePlugin.class);
         extras.add(AppPermissionsPlugin.class);
         extras.add(OrientationPlugin.class);
+        // a crashed WebView would otherwise take the whole app down
+        extras.add(CrashGuardPlugin.class);
         registerPlugins(extras);
 
         super.onCreate(savedInstanceState);

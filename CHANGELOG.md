@@ -15,9 +15,26 @@ semantic versioning.
   mounted upside down still records upright video. Auto (the default) keeps the
   old behaviour of following the device. The orientation can't be changed
   during a recording.
+- Video format setting: WebM (VP8) or MP4 (H.264). If the chosen format isn't
+  available, GyroCam records the other one and says so when recording starts.
+
+### Changed
+
+- Videos are recorded as WebM (VP8) by default, in `.webm` files; MP4 is
+  still available in Settings. On phones without a VP8 hardware encoder, VP8
+  is encoded in software, which uses more battery at high resolutions.
 
 ### Fixed
 
+- The app crashed a few seconds after a recording started, at any resolution
+  or bitrate. This was not a memory problem, as the 1.0.6 entry assumed. The
+  crash points to the WebView's MP4 recorder: Android has no software H.264
+  encoder, so MP4 always runs on the phone's hardware encoder, and on some
+  phones that crashes the recorder. WebM is now the default (see Changed).
+- A crash inside the WebView no longer closes the whole app: GyroCam reloads
+  instead. If the app crashed during a recording, the next launch says so and
+  switches to the other video format, unless that format has crashed before
+  too.
 - The HUD resolution now follows the frame size the camera actually delivers
   after a rotation, and a portrait stream no longer triggers a false "device
   limit reached" warning.
