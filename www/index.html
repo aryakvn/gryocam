@@ -135,6 +135,52 @@
   </div>
 </section>
 
+<!-- splash + permission onboarding: shown at boot, removed once the camera may start -->
+<section class="onboard" id="onboard" aria-label="Welcome to GyroCam">
+  <div class="ob-brand">
+    <div class="ob-logo" aria-hidden="true">
+      <svg viewBox="0 0 120 120">
+        <circle class="ob-halo" cx="60" cy="60" r="56"/>
+        <g class="ob-gimbal g1"><ellipse cx="60" cy="60" rx="50" ry="18"/></g>
+        <g class="ob-gimbal g2"><ellipse cx="60" cy="60" rx="18" ry="50"/></g>
+        <circle class="ob-lens" cx="60" cy="60" r="24"/>
+        <circle class="ob-iris" cx="60" cy="60" r="11"/>
+        <circle class="ob-glint" cx="54" cy="54" r="3.2"/>
+      </svg>
+    </div>
+    <h1 class="ob-title">Gyro<b>Cam</b></h1>
+    <p class="ob-tag">Dash-cam video · motion &amp; GPS logging</p>
+  </div>
+
+  <div class="ob-perms" id="obPerms" hidden>
+    <p class="ob-lead">GyroCam needs a few permissions before it can record. Android will ask for each one.</p>
+    <ul class="ob-list" id="obList">
+      <li data-perm="camera" style="--i:0">
+        <span class="ob-ic"><svg viewBox="0 0 24 24"><path d="M3 8.5A1.5 1.5 0 0 1 4.5 7h2.6l1.6-2h6.6l1.6 2h2.6A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"/><circle cx="12" cy="13" r="3.6"/></svg></span>
+        <span class="ob-txt"><b>Camera</b><small>Records the road ahead. Required.</small></span>
+        <span class="ob-state"></span>
+      </li>
+      <li data-perm="microphone" style="--i:1">
+        <span class="ob-ic"><svg viewBox="0 0 24 24"><path d="M12 3.5a3 3 0 0 1 3 3v5a3 3 0 0 1-6 0v-5a3 3 0 0 1 3-3z"/><path d="M6.5 11.5a5.5 5.5 0 0 0 11 0M12 17.5V21M9 21h6"/></svg></span>
+        <span class="ob-txt"><b>Microphone</b><small>Adds cabin audio to videos. Optional.</small></span>
+        <span class="ob-state"></span>
+      </li>
+      <li data-perm="location" style="--i:2">
+        <span class="ob-ic"><svg viewBox="0 0 24 24"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.4"/></svg></span>
+        <span class="ob-txt"><b>Location</b><small>Logs speed and position with each sample. Optional.</small></span>
+        <span class="ob-state"></span>
+      </li>
+      <li data-perm="storage" style="--i:3" hidden>
+        <span class="ob-ic"><svg viewBox="0 0 24 24"><path d="M4 7.5A1.5 1.5 0 0 1 5.5 6h4l2 2h7A1.5 1.5 0 0 1 20 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 17.5z"/></svg></span>
+        <span class="ob-txt"><b>Storage</b><small>Saves videos to Movies/GyroCam. Required on this Android version.</small></span>
+        <span class="ob-state"></span>
+      </li>
+    </ul>
+    <p class="ob-hint" id="obHint" hidden></p>
+    <button class="cta ob-cta" id="obAllow">Allow access</button>
+  </div>
+</section>
+
 <div class="toast" id="toast" hidden></div>
 
 <script src="app.js"></script>

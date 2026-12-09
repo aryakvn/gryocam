@@ -21,7 +21,7 @@ const PLUGINS = () => {
   return null;
 };
 
-const APP_VERSION = '1.0.5';
+const APP_VERSION = '1.0.6';
 
 function toast(msg, ms) {
   const el = $('toast');
@@ -102,6 +102,23 @@ const rateWin = [];
 let lastSampleAt = 0;
 let sampleIntervalMs = 20;
 
+/* growable flat Float64Array, `stride` numbers per row (NaN = null): a
+ * segment's samples and frames live here instead of one object per event.
+ * `r` = rows already consumed (written out) from the front. */
+const rowBuf = (stride) => ({ a: new Float64Array(stride * 1024), n: 0, r: 0, stride });
+// reserve one row and return its offset; read `b.a` after this (it may grow)
+function rowAlloc(b) {
+  if ((b.n + 1) * b.stride > b.a.length) {
+    const g = new Float64Array(b.a.length * 2);
+    g.set(b.a);
+    b.a = g;
+  }
+  return b.n++ * b.stride;
+}
+const nz = (x) => (x == null ? NaN : +x);
+// 3-decimal text of a stored value, '' for null/NaN/Infinity
+const r3 = (v) => (isFinite(v) ? String(+v.toFixed(3)) : '');
+
 /* ------------------------------ storage ledger ------------------------------ */
 const LEDGER_KEY = 'gyrocam.ledger.v1';
 let ledger = { entries: [], bytes: 0 };
@@ -123,16 +140,17 @@ async function runRetention() {
   const keep = Math.max(1, settings.keepSegs);
   const P = PLUGINS();
   let pruned = 0;
+  const doomed = [];
   while (ledger.entries.length > keep || (ledger.bytes > maxBytes && ledger.entries.length > 1)) {
     const e = ledger.entries.shift();
     ledger.bytes -= e.bytes || 0;
-    if (P && P.FileSave && Array.isArray(e.uris)) {
-      for (const uri of e.uris) {
-        if (!uri) continue;
-        try { await P.FileSave.delete({ uri }); } catch (err) { /* already gone */ }
-      }
-    }
+    if (Array.isArray(e.uris)) for (const uri of e.uris) if (uri) doomed.push(uri);
     pruned++;
+  }
+  if (!pruned) return 0;
+  // one native call for every file, not one round trip each
+  if (doomed.length && P && P.FileSave) {
+    try { await P.FileSave.deleteMany({ uris: doomed }); } catch (err) { /* already gone */ }
   }
   saveLedger();
   return pruned;
@@ -232,12 +250,16 @@ async function startCamera() {
   const video = $('preview');
   if (!('requestVideoFrameCallback' in video)) return; // no per-frame stamps available
   const onFrame = (now, meta) => {
-    if (segmentOpen && active && firstFrameMedia == null) firstFrameMedia = meta.mediaTime || 0;
     if (segmentOpen && active) {
-      active.frames.push({
-        t: Date.now() - segWall0,
-        media: +(((meta.mediaTime || 0) - firstFrameMedia)).toFixed(3),
-      });
+      const media = meta.mediaTime || 0;
+      if (firstFrameMedia == null) firstFrameMedia = media;
+      // stamp when the camera captured the frame, not when this callback got
+      // to run: a busy main thread delays callbacks, not captures
+      const age = meta.captureTime > 0 ? performance.now() - meta.captureTime : 0;
+      const F = active.frames;
+      const o = rowAlloc(F);
+      F.a[o] = Math.round(Date.now() - (age >= 0 && age < 1000 ? age : 0) - segWall0);
+      F.a[o + 1] = media - firstFrameMedia;
     }
     video.requestVideoFrameCallback(onFrame);
   };
@@ -245,7 +267,7 @@ async function startCamera() {
 })();
 
 /* ------------------------------ motion sensors ------------------------------ */
-window.addEventListener('devicemotion', (e) => {
+function onMotion(e) {
   const now = Date.now();
   if (!segmentOpen || !active) return;
   if (now - lastSampleAt < sampleIntervalMs - 2) return;
@@ -256,17 +278,28 @@ window.addEventListener('devicemotion', (e) => {
   if (a.x == null && a.y == null && a.z == null) return;
 
   lastSampleAt = now;
-  const f = (x) => (x == null || !isFinite(x)) ? null : +(+x).toFixed(3);
-  active.samples.push({
-    t: now - segWall0,
-    ax: f(a.x), ay: f(a.y), az: f(a.z),
-    ra: f(r.alpha), rb: f(r.beta), rg: f(r.gamma),
-  });
+  // raw values; rounding happens once, when the row is written out
+  const S = active.samples;
+  const o = rowAlloc(S);
+  const A = S.a;
+  A[o] = now - segWall0;
+  A[o + 1] = nz(a.x); A[o + 2] = nz(a.y); A[o + 3] = nz(a.z);
+  A[o + 4] = nz(r.alpha); A[o + 5] = nz(r.beta); A[o + 6] = nz(r.gamma);
 
   // rolling ~1 s rate estimate
   rateWin.push(now);
   while (rateWin.length && now - rateWin[0] > 1000) rateWin.shift();
-});
+}
+
+// the listener keeps the accelerometer and gyro powered: attach it only
+// while a take is running
+let motionOn = false;
+function setMotion(on) {
+  if (on === motionOn) return;
+  motionOn = on;
+  if (on) window.addEventListener('devicemotion', onMotion);
+  else { window.removeEventListener('devicemotion', onMotion); rateWin.length = 0; }
+}
 
 /* ------------------------------ GPS ------------------------------ */
 let gpsWatch = null;
@@ -377,8 +410,10 @@ function beginSegment() {
   const seg = segIndex + 1;
   const ev = {
     sess: session, seg, base: `${session.base}_seg${pad2(seg)}`, start: myStart, cfg, mime: '',
-    chunks: [], frames: [], samples: [], gpsFixes: [],
-    chain: null, uri: null, bytes: 0, failed: false, sealed: false, waitFrom: 0,
+    video: null, json: null, csv: null,           // output sinks (see openSink)
+    samples: rowBuf(7), frames: rowBuf(2), gpsFixes: [],
+    logged: 0, fi: 0, gi: 0, flushedAt: myStart,  // log flush progress (see flushLog)
+    sealed: false, waitFrom: 0,
   };
   recorder = rec;
   active = ev;
@@ -390,12 +425,8 @@ function beginSegment() {
   sampleIntervalMs = 1000 / Math.max(5, cfg.sensorRateHz);
 
   rec.ondataavailable = (e) => {
-    if (!e.data || !e.data.size || ev.sealed) return;
-    if (!ev.chain) { ev.chunks.push(e.data); return; }
-    // native: stream each chunk out as it arrives, strictly in order
-    const blob = e.data;
-    ev.bytes += blob.size;
-    ev.chain = ev.chain.then(() => streamBlob(ev, blob)).catch((err) => streamFail(ev, err));
+    if (!e.data || !e.data.size || ev.sealed || !ev.video) return;
+    sinkWrite(ev.video, e.data);   // native: streamed out as it arrives, in order
   };
   rec.onstop = () => onSegmentStop(myStart, rec, ev);
   rec.onerror = () => {
@@ -412,11 +443,16 @@ function beginSegment() {
     return;
   }
   ev.mime = rec.mimeType || mime || 'video/mp4';
-  const P = PLUGINS();
-  if (P && P.FileSave) {
-    ev.chain = P.FileSave.insert({ name: `${ev.base}.${extFor(ev.mime)}`, mime: ev.mime, subDir: 'GyroCam' })
-      .then((r) => { ev.uri = r.uri; })
-      .catch((err) => streamFail(ev, err));
+  ev.video = openSink(`${ev.base}.${extFor(ev.mime)}`, ev.mime, 'Video write failed — this segment is lost');
+  // sensor logs are written while recording too (see flushLog), so a long
+  // take never holds its whole log in memory
+  if (cfg.format !== 'csv') {
+    ev.json = openSink(`${ev.base}.json`, 'application/json', 'Sensor log (JSON) write failed');
+    sinkWrite(ev.json, jsonHead(ev));
+  }
+  if (cfg.format !== 'json') {
+    ev.csv = openSink(`${ev.base}.csv`, 'text/csv', 'Sensor log (CSV) write failed');
+    sinkWrite(ev.csv, CSV_HEAD + '\n');
   }
   firstFrameMedia = null;
   lastSampleAt = 0;
@@ -490,6 +526,7 @@ function startRecording() {
   segIndex = 0;
   cycling = false;
   capToastShown = false;
+  setMotion(true);
 
   beginSegment();
   if (!recording) return;   // recorder failed to start
@@ -529,6 +566,16 @@ function tick() {
   } else if (settings.segSeconds > 0 && segmentOpen && now >= segDeadline) {
     cycleSegment();
   }
+  if (segmentOpen && active) {
+    if (now - active.flushedAt >= 2000) flushLog(active);
+    // native writes falling behind the encoder: the queue (and memory) grows
+    const v = active.video;
+    if (v && v.chain && !session.slowWarned &&
+        v.bytes - v.win.acked > Math.max(16e6, active.cfg.bitrateMbps * 1e6 / 8 * 4)) {
+      session.slowWarned = true;
+      toast('Storage can’t keep up with this bitrate — lower it in Settings', 5000);
+    }
+  }
   renderHud();
 }
 
@@ -536,6 +583,7 @@ async function finishStopUi(sess) {
   if (!sess || sess.uiDone) return;
   sess.uiDone = true;
   if (sess === session && !recording) { segmentOpen = false; recorder = null; active = null; cycling = false; }
+  if (!recording) setMotion(false);
   renderHud();
   await sess.saved;   // report totals only once every save of the take landed
   if (sess.gen !== sessionGen || recording) return;   // a new take started meanwhile
@@ -549,15 +597,106 @@ async function finishStopUi(sess) {
 }
 
 /* ------------------------------ file writing ------------------------------ */
-const SLICE = 6 * 1024 * 1024; // 6 MB slices -> 8 MB base64 payloads
+// bytes per native write; small slices keep the peak footprint of a write
+// bounded no matter how large a recorder chunk or log file is
+const SLICE = 1024 * 1024;
+// pipe writes in flight per file; the native side writes them in arrival order
+const PIPE_DEPTH = 3;
 
-function sliceToBase64(blob, start, end) {
+function blobToBase64(blob) {
   return new Promise((resolve, reject) => {
     const fr = new FileReader();
-    fr.onload = () => resolve(String(fr.result).split(',')[1] || '');
+    fr.onload = () => { const s = String(fr.result); resolve(s.slice(s.indexOf(',') + 1)); };
     fr.onerror = () => reject(fr.error);
-    fr.readAsDataURL(blob.slice(start, end));
+    fr.readAsDataURL(blob);
   });
+}
+
+// binary pipe to FileSave (injected by the native plugin when the WebView
+// supports ArrayBuffer messages): raw bytes, no base64, no JSON bridge.
+// Message: [u32 id][u32 uriLen][uri utf-8][payload]; reply "id:ok" | "id:err:msg".
+const pipe = (() => {
+  const port = window.GyroCamPipe;
+  if (!PLUGINS() || !port || typeof port.postMessage !== 'function') return null;
+  const waiting = new Map();
+  port.onmessage = (e) => {
+    const msg = String(e.data);
+    const i = msg.indexOf(':');
+    const w = waiting.get(+msg.slice(0, i));
+    if (!w) return;
+    waiting.delete(+msg.slice(0, i));
+    clearTimeout(w.timer);
+    const rest = msg.slice(i + 1);
+    if (rest === 'ok') w.resolve(); else w.reject(new Error(rest.replace(/^err:/, '')));
+  };
+  return { port, waiting, seq: 0, broken: false };
+})();
+
+// post one slice to the pipe; resolves once posted, to {ack}: a promise
+// settled by the native reply. Throws `pipeRefused` if the WebView rejects
+// ArrayBuffer messages.
+async function pipePost(uri, part) {
+  const id = ++pipe.seq;
+  const uriBytes = new TextEncoder().encode(uri);
+  const head = new DataView(new ArrayBuffer(8));
+  head.setUint32(0, id);
+  head.setUint32(4, uriBytes.length);
+  const buf = await new Blob([head, uriBytes, part]).arrayBuffer();
+  let w;
+  const ack = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pipe.waiting.delete(id);
+      reject(new Error('native write timed out'));
+    }, 20000);
+    w = { resolve, reject, timer };
+  });
+  pipe.waiting.set(id, w);
+  try { pipe.port.postMessage(buf); } catch (e) {
+    clearTimeout(w.timer);
+    pipe.waiting.delete(id);
+    pipe.broken = true;   // WebView refused the ArrayBuffer: use the bridge from now on
+    throw Object.assign(e, { pipeRefused: true });
+  }
+  return { ack };
+}
+
+// per-file write window: pipe writes posted but not acknowledged yet
+const newWin = () => ({ pending: new Set(), acked: 0, err: null });
+
+async function drainWin(win) {
+  await Promise.all(Array.from(win.pending));
+  if (win.err) throw win.err;
+}
+
+// append a blob to an open native file slice by slice, with up to PIPE_DEPTH
+// pipe writes in flight. Resolves once every slice is posted; drainWin()
+// waits for them to land. `stop()` aborts between slices.
+async function appendBlob(uri, blob, stop, win) {
+  const P = PLUGINS();
+  for (let off = 0; off < blob.size; off += SLICE) {
+    if (stop && stop()) return;
+    if (win.err) throw win.err;
+    const part = blob.slice(off, Math.min(off + SLICE, blob.size));
+    if (pipe && !pipe.broken) {
+      while (win.pending.size >= PIPE_DEPTH) await Promise.race(win.pending);
+      if (win.err) throw win.err;
+      if (stop && stop()) return;
+      let posted = null;
+      try { posted = await pipePost(uri, part); } catch (e) { if (!e.pipeRefused) throw e; }
+      if (posted) {
+        const p = posted.ack
+          .then(() => { win.acked += part.size; }, (e) => { if (!win.err) win.err = e; })
+          .then(() => { win.pending.delete(p); });
+        win.pending.add(p);
+        continue;
+      }
+      await drainWin(win);   // the bridge must not overtake pipe writes still in flight
+    }
+    const b64 = await blobToBase64(part);
+    if (stop && stop()) return;
+    await P.FileSave.append({ uri, b64, close: false });
+    win.acked += part.size;
+  }
 }
 
 async function deleteUri(uri) {
@@ -566,185 +705,200 @@ async function deleteUri(uri) {
   try { await P.FileSave.delete({ uri }); } catch (e) { /* already gone */ }
 }
 
-// append one recorder chunk to the segment's open native video file
-async function streamBlob(ev, blob) {
+// One output file of a segment (video, JSON or CSV log). Native: created up
+// front and written while recording, through an ordered chain of appends.
+// Browser: buffered, then downloaded when the segment closes.
+function openSink(name, mime, failMsg) {
   const P = PLUGINS();
-  for (let off = 0; off < blob.size; off += SLICE) {
-    if (ev.failed || !ev.uri) return;
-    const b64 = await sliceToBase64(blob, off, Math.min(off + SLICE, blob.size));
-    if (ev.failed) return;
-    await P.FileSave.append({ uri: ev.uri, b64, close: false });
+  const s = { name, mime, failMsg, uri: null, chain: null, win: newWin(), bytes: 0, failed: false, parts: [] };
+  if (P && P.FileSave) {
+    s.chain = P.FileSave.insert({ name, mime, subDir: 'GyroCam' })
+      .then((r) => { s.uri = r.uri; })
+      .catch((err) => sinkFail(s, err));
   }
+  return s;
 }
 
-// a streamed write failed: say so once, stop sending, drop the partial file
-function streamFail(ev, err) {
-  if (ev.failed) return;
-  ev.failed = true;
-  console.error('GyroCam: streaming video failed', err);
-  toast('Video write failed — this segment is lost: ' + (err && err.message ? err.message : err), 4200);
-  const uri = ev.uri;
-  ev.uri = null;
+function sinkWrite(s, data) {
+  if (s.failed) return;
+  const blob = typeof data === 'string' ? new Blob([data]) : data;
+  if (!blob.size) return;
+  s.bytes += blob.size;
+  if (!s.chain) { s.parts.push(blob); return; }
+  s.chain = s.chain
+    .then(() => { if (!s.failed && s.uri) return appendBlob(s.uri, blob, () => s.failed, s.win); })
+    .catch((err) => sinkFail(s, err));
+}
+
+// a write failed: say so once, stop sending, drop the partial file
+function sinkFail(s, err) {
+  if (s.failed) return;
+  s.failed = true;
+  console.error('GyroCam: ' + s.failMsg, err);
+  toast(s.failMsg + ': ' + (err && err.message ? err.message : err), 4200);
+  const uri = s.uri;
+  s.uri = null;
   deleteUri(uri);
 }
 
-async function writeNative(blob, name, mime) {
-  const P = PLUGINS();
-  if (!(P && P.FileSave)) {
-    // web-browser fallback: plain download
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    return null;
-  }
-  const { uri } = await P.FileSave.insert({ name, mime, subDir: 'GyroCam' });
-  try {
-    if (blob.size === 0) {
-      await P.FileSave.append({ uri, b64: '', close: true });
-    } else {
-      for (let off = 0; off < blob.size; off += SLICE) {
-        const end = Math.min(off + SLICE, blob.size);
-        const b64 = await sliceToBase64(blob, off, end);
-        await P.FileSave.append({ uri, b64, close: off + SLICE >= blob.size });
-      }
-    }
-    await P.FileSave.markDone({ uri });
-  } catch (err) {
-    await deleteUri(uri);   // don't leave a half-written file outside the ledger
-    throw err;
-  }
-  return uri;
+function download(blob, name) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
-function nearestIdx(events, t, maxGap) {
-  // events sorted by .t — binary search closest
-  if (!events.length) return -1;
-  let lo = 0, hi = events.length - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (events[mid].t < t) lo = mid + 1; else hi = mid;
+// let the queued writes land, then close and publish the file. Resolves
+// true when the file was kept (browser: downloaded).
+async function closeSink(s) {
+  if (!s.chain) {
+    if (!s.bytes) return false;
+    download(new Blob(s.parts, { type: s.mime }), s.name);
+    s.parts = [];
+    return true;
   }
-  let i = lo;
-  if (i > 0 && Math.abs(events[i - 1].t - t) <= Math.abs(events[i].t - t)) i = i - 1;
-  if (Math.abs(events[i].t - t) > maxGap) return -1;
-  return i;
+  await s.chain;
+  if (!s.failed) { try { await drainWin(s.win); } catch (err) { sinkFail(s, err); } }
+  if (s.failed || !s.uri) return false;   // already reported and deleted by sinkFail
+  if (!s.bytes) { await deleteUri(s.uri); return false; }
+  // markDone closes the stream and publishes the file in one call
+  try { await PLUGINS().FileSave.markDone({ uri: s.uri }); } catch (err) { await deleteUri(s.uri); throw err; }
+  return true;
 }
 
-function buildJson(sessBase, videoName, mime, cfg, segFrames, segSamples, segGps, startedAt, dur, doneSeg) {
-  return JSON.stringify({
+// yield to the event loop once the sinks' queued writes are posted, so
+// bulk log output neither blocks the main thread nor piles up in memory
+const settle = (...sinks) =>
+  Promise.all(sinks.map((s) => s && s.chain)).then(() => new Promise((r) => setTimeout(r, 0)));
+
+/* ---- sensor logs: written while recording ---- */
+const CSV_HEAD = 't_ms,media_time_s,ax,ay,az,ra,rb,rg,lat,lon,speed_mps,heading_deg';
+const FRAME_GAP = 150;   // ms — frame stamp attached to nearest sample
+const GPS_GAP = 2500;    // ms — fix attached to nearest sample
+// a sample is written out once it is this old: its nearest frame (stamped
+// at capture, <1 s before arrival) and GPS fix (stamped on arrival) are in
+const LOG_LAG = 3000;
+const LOG_ROWS = 4096;   // rows formatted per main-thread slice
+const cn = (x) => (x == null ? '' : String(x));
+
+// everything known when the segment starts; samples stream in after it and
+// the keys known only at the end (frames, gps, sensors, duration_s) follow
+// them — JSON key order carries no meaning
+function jsonHead(ev) {
+  const cfg = ev.cfg;
+  const head = JSON.stringify({
     format: 'gyrocam-sensors',
     version: 1,
     app: 'GyroCam ' + APP_VERSION,
-    session: sessBase,
-    segment: doneSeg,
-    video_file: videoName,
-    started_at: startedAt,
-    duration_s: +dur.toFixed(2),
+    session: ev.sess.base,
+    segment: ev.seg,
+    video_file: ev.video.name,
+    started_at: new Date(ev.start).toISOString(),
     camera: { selected: cfg.camera, actual: cfg.actual },
     video_settings: {
       resolution: cfg.resolution, fps: cfg.fps,
-      bitrate_mbps: cfg.bitrateMbps, audio: cfg.audio, mime,
+      bitrate_mbps: cfg.bitrateMbps, audio: cfg.audio, mime: ev.mime,
     },
-    sensors: {
-      requested_rate_hz: cfg.sensorRateHz,
-      received_samples: segSamples.length,
-      units: {
-        t: 'ms since segment start (wall clock)',
-        ax_ay_az: 'm/s^2, including gravity (DeviceMotion accelerationIncludingGravity)',
-        ra_rb_rg: 'deg/s rotation rate (alpha=z, beta=x, gamma=y axes)',
-        media_time: 's on the video element timeline, relative to this segment',
-      },
-    },
-    samples: segSamples,
-    frames: segFrames.map((f) => ({ t: f.t, media_time: f.media })),
-    gps: segGps,
-  }, null, 1);
+  });
+  return head.slice(0, -1) + ',\n"samples":[';
 }
 
-function buildCsv(segFrames, segSamples, segGps) {
-  const head = 't_ms,media_time_s,ax,ay,az,ra,rb,rg,lat,lon,speed_mps,heading_deg';
-  const rows = [head];
-  const FRAME_GAP = 150;   // ms — frame stamp attached to nearest sample
-  const GPS_GAP = 2500;    // ms — fix attached to nearest sample
-  for (const s of segSamples) {
-    const fi = nearestIdx(segFrames, s.t, FRAME_GAP);
-    const gi = nearestIdx(segGps, s.t, GPS_GAP);
-    const fr = fi >= 0 ? segFrames[fi] : null;
-    const gp = gi >= 0 ? segGps[gi] : null;
-    const num = (x) => (x == null ? '' : String(x));
-    rows.push([
-      s.t, fr ? fr.media : '',
-      num(s.ax), num(s.ay), num(s.az), num(s.ra), num(s.rb), num(s.rg),
-      gp ? num(gp.lat) : '', gp ? num(gp.lon) : '', gp ? num(gp.spd) : '', gp ? num(gp.hdg) : '',
-    ].join(','));
+// write out pending samples that are LOG_LAG old (all: every pending one, at
+// the segment's end), at most LOG_ROWS per call; the CSV gets each sample's
+// nearest frame and GPS fix joined on
+function flushLog(ev, all) {
+  ev.flushedAt = Date.now();
+  const S = ev.samples, A = S.a;
+  const cut = all ? Infinity : ev.flushedAt - ev.start - LOG_LAG;
+  const from = S.r;
+  let to = from;
+  while (to < S.n && to - from < LOG_ROWS && A[to * 7] <= cut) to++;
+  if (to === from) return;
+  const F = ev.frames.a, nF = ev.frames.n, G = ev.gpsFixes;
+  let js = '', cs = '';
+  for (let i = from; i < to; i++) {
+    const o = i * 7, t = A[o];
+    const ax = r3(A[o + 1]), ay = r3(A[o + 2]), az = r3(A[o + 3]);
+    const ra = r3(A[o + 4]), rb = r3(A[o + 5]), rg = r3(A[o + 6]);
+    if (ev.json) {
+      js += (ev.logged ? ',\n' : '\n') +
+        `{"t":${t},"ax":${ax || 'null'},"ay":${ay || 'null'},"az":${az || 'null'},` +
+        `"ra":${ra || 'null'},"rb":${rb || 'null'},"rg":${rg || 'null'}}`;
+    }
+    ev.logged++;
+    if (ev.csv) {
+      // samples come in time order, so the nearest frame / fix only moves forward
+      while (ev.fi + 1 < nF && Math.abs(F[(ev.fi + 1) * 2] - t) < Math.abs(F[ev.fi * 2] - t)) ev.fi++;
+      while (ev.gi + 1 < G.length && Math.abs(G[ev.gi + 1].t - t) < Math.abs(G[ev.gi].t - t)) ev.gi++;
+      const fm = nF && Math.abs(F[ev.fi * 2] - t) <= FRAME_GAP ? r3(F[ev.fi * 2 + 1]) : '';
+      const gp = G.length && Math.abs(G[ev.gi].t - t) <= GPS_GAP ? G[ev.gi] : null;
+      cs += `${t},${fm},${ax},${ay},${az},${ra},${rb},${rg},` +
+        (gp ? `${cn(gp.lat)},${cn(gp.lon)},${cn(gp.spd)},${cn(gp.hdg)}` : ',,,') + '\n';
+    }
   }
-  return rows.join('\n') + '\n';
+  S.r = to;
+  // drop written rows once they are at least half the buffer (amortised O(1))
+  if (S.r * 2 >= S.n) { A.copyWithin(0, S.r * 7, S.n * 7); S.n -= S.r; S.r = 0; }
+  if (ev.json) sinkWrite(ev.json, js);
+  if (ev.csv) sinkWrite(ev.csv, cs);
+}
+
+async function writeJsonTail(ev) {
+  const s = ev.json, F = ev.frames;
+  let js = '\n],\n"frames":[';
+  for (let k = 0; k < F.n; k++) {
+    js += (k ? ',\n' : '\n') + `{"t":${F.a[k * 2]},"media_time":${r3(F.a[k * 2 + 1]) || 'null'}}`;
+    if ((k + 1) % LOG_ROWS === 0) { sinkWrite(s, js); js = ''; await settle(s); }
+  }
+  js += '\n],\n"gps":[' + ev.gpsFixes.map((g) => '\n' + JSON.stringify(g)).join(',') + '\n],\n' +
+    JSON.stringify({
+      sensors: {
+        requested_rate_hz: ev.cfg.sensorRateHz,
+        received_samples: ev.logged,
+        units: {
+          t: 'ms since segment start (wall clock)',
+          ax_ay_az: 'm/s^2, including gravity (DeviceMotion accelerationIncludingGravity)',
+          ra_rb_rg: 'deg/s rotation rate (alpha=z, beta=x, gamma=y axes)',
+          media_time: 's on the video element timeline, relative to this segment',
+        },
+      },
+      duration_s: +(ev.dur || 0).toFixed(2),
+    }).slice(1) + '\n';
+  sinkWrite(s, js);
 }
 
 async function saveSegment(ev) {
-  const P = PLUGINS();
-  const cfg = ev.cfg;
-  const mime = ev.mime || 'video/mp4';
-  const videoName = `${ev.base}.${extFor(mime)}`;
+  const sinks = [ev.video, ev.json, ev.csv];
   const uris = [];
   let wrote = 0;
+  let failure = null;
   try {
-    if (ev.chain) {
-      // native: the video was streamed while recording — let the queued
-      // appends land, then close and publish it
-      await ev.chain;
-      if (ev.failed) {
-        /* already reported and deleted by streamFail */
-      } else if (ev.bytes === 0) {
-        await deleteUri(ev.uri);
-        toast('Empty segment skipped (encoder produced no data)');
-      } else {
-        try {
-          await P.FileSave.append({ uri: ev.uri, b64: '', close: true });
-          await P.FileSave.markDone({ uri: ev.uri });
-        } catch (err) { await deleteUri(ev.uri); throw err; }
-        uris.push(ev.uri);
-        wrote += ev.bytes;
-        ev.sess.segs++;
-      }
-    } else {
-      // browser fallback: the segment was buffered in memory
-      const videoBlob = new Blob(ev.chunks, { type: mime });
-      ev.chunks = [];
-      if (videoBlob.size > 0) {
-        const vUri = await writeNative(videoBlob, videoName, mime);
-        if (vUri) uris.push(vUri);
-        wrote += videoBlob.size;
-        ev.sess.segs++;
-      } else {
-        toast('Empty segment skipped (encoder produced no data)');
-      }
-    }
-
-    // sensor logs
-    const startedAt = new Date(ev.start).toISOString();
-    if (cfg.format !== 'csv') {
-      const text = buildJson(ev.sess.base, videoName, mime, cfg, ev.frames, ev.samples, ev.gpsFixes, startedAt, ev.dur || 0, ev.seg);
-      const jUri = await writeNative(new Blob([text], { type: 'application/json' }), `${ev.base}.json`, 'application/json');
-      if (jUri) uris.push(jUri);
-      wrote += text.length;
-    }
-    if (cfg.format !== 'json') {
-      const text = buildCsv(ev.frames, ev.samples, ev.gpsFixes);
-      const cUri = await writeNative(new Blob([text], { type: 'text/csv' }), `${ev.base}.csv`, 'text/csv');
-      if (cUri) uris.push(cUri);
-      wrote += text.length;
-    }
+    // the rest of the log, in slices: the next segment's frame and sensor
+    // callbacks keep running in between
+    while (ev.samples.n > ev.samples.r) { flushLog(ev, true); await settle(ev.json, ev.csv); }
+    if (ev.json) await writeJsonTail(ev);
+    // close all three at once: the native calls queue up instead of
+    // waiting on each other's round trip
+    const done = await Promise.allSettled(sinks.map((s) => (s ? closeSink(s) : false)));
+    done.forEach((d, i) => {
+      if (d.status === 'rejected') { failure = failure || d.reason; return; }
+      if (!d.value) return;
+      const s = sinks[i];
+      if (s.uri) uris.push(s.uri);
+      wrote += s.bytes;
+      if (s === ev.video) ev.sess.segs++;
+    });
+    if (ev.video && !ev.video.failed && !ev.video.bytes) toast('Empty segment skipped (encoder produced no data)');
   } finally {
     // whatever made it to disk goes into the ledger, so retention can reach it
     if (wrote > 0 || uris.length) ledgerAdd({ ts: Date.now(), base: ev.base, bytes: wrote, uris });
     ev.sess.bytes += wrote;
   }
   await runRetention();
+  if (failure) throw failure;
 }
 
 /* ------------------------------ storage stats ------------------------------ */
@@ -765,44 +919,57 @@ async function refreshStorage() {
 }
 
 /* ------------------------------ HUD ------------------------------ */
+// every DOM write invalidates style/layout: write a HUD value only when it
+// changed (what: 'text' | 'html' | 'style.<prop>' | attribute name)
+const hudLast = {};
+function hud(id, what, val) {
+  const k = id + ':' + what;
+  if (hudLast[k] === val) return;
+  hudLast[k] = val;
+  const el = $(id);
+  if (what === 'text') el.textContent = val;
+  else if (what === 'html') el.innerHTML = val;
+  else if (what.startsWith('style.')) el.style[what.slice(6)] = val;
+  else el.setAttribute(what, val);
+}
+
 function renderHud() {
   const on = recording && segmentOpen;
-  const badge = $('recBadge');
-  badge.classList.toggle('on', on);
-  $('recLabel').textContent = on ? 'REC' : (recording ? '…' : 'STANDBY');
+  $('recBadge').classList.toggle('on', on);
+  hud('recLabel', 'text', on ? 'REC' : (recording ? '…' : 'STANDBY'));
   $('btnRec').classList.toggle('on', recording);
-  $('btnRec').setAttribute('aria-pressed', recording ? 'true' : 'false');
+  hud('btnRec', 'aria-pressed', recording ? 'true' : 'false');
 
   const segElapsed = segmentOpen ? Math.max(0, (Date.now() - segWall0) / 1000) : 0;
-  $('recClock').textContent = `${pad2(Math.floor(segElapsed / 60))}:${pad2(Math.floor(segElapsed % 60))}`;
+  hud('recClock', 'text', `${pad2(Math.floor(segElapsed / 60))}:${pad2(Math.floor(segElapsed % 60))}`);
 
-  $('segInfo').textContent = recording
+  hud('segInfo', 'text', recording
     ? (settings.segSeconds > 0 ? `seg ${segIndex} · ${settings.segSeconds}s` : 'single file')
-    : 'seg —';
+    : 'seg —');
 
-  $('resInfo').textContent = actual.w
+  hud('resInfo', 'text', actual.w
     ? `${actual.w}×${actual.h}@${actual.fps} · ${active ? active.cfg.bitrateMbps : settings.bitrateMbps} Mb/s`
-    : '—';
+    : '—');
 
   const now = Date.now();
   while (rateWin.length && now - rateWin[0] > 1000) rateWin.shift();   // sensors may have gone quiet
-  $('imuInfo').textContent = `IMU ${segmentOpen ? (rateWin.length || '—') : '—'} Hz`;
+  hud('imuInfo', 'text', `IMU ${segmentOpen ? (rateWin.length || '—') : '—'} Hz`);
 
-  const gp = $('gpsInfo');
-  if (!settings.gps) { gp.textContent = 'GPS off'; }
-  else if (lastFix) { gp.innerHTML = `GPS <b>${lastFix.lat},${lastFix.lon}</b> · ${lastFix.spd == null ? '—' : lastFix.spd + ' m/s'}`; }
-  else { gp.textContent = gpsError ? 'GPS denied' : 'GPS —'; }
+  // always as html, so the cache key stays the same across the three states
+  hud('gpsInfo', 'html', !settings.gps ? 'GPS off'
+    : lastFix ? `GPS <b>${lastFix.lat},${lastFix.lon}</b> · ${lastFix.spd == null ? '—' : lastFix.spd + ' m/s'}`
+    : (gpsError ? 'GPS denied' : 'GPS —'));
 
-  $('spaceInfo').textContent =
-    `GyroCam ${fmtGB(ledger.bytes)} · free ${freeBytes == null ? '—' : fmtGB(freeBytes)}`;
+  hud('spaceInfo', 'text', `GyroCam ${fmtGB(ledger.bytes)} · free ${freeBytes == null ? '—' : fmtGB(freeBytes)}`);
 
   const cap = Math.max(0.5, settings.maxGB) * 1e9;
   const fill = $('storeFill');
   const pct = Math.min(100, ledger.bytes / cap * 100);
-  fill.style.width = pct.toFixed(1) + '%';
+  // scaleX animates on the compositor; animating width re-runs layout per frame
+  hud('storeFill', 'style.transform', `scaleX(${(pct / 100).toFixed(3)})`);
   fill.classList.toggle('warn', pct >= 75 && pct < 97);
   fill.classList.toggle('full', pct >= 97);
-  fill.style.opacity = ledger.bytes > 0 ? '1' : '0.25';
+  hud('storeFill', 'style.opacity', ledger.bytes > 0 ? '1' : '0.25');
   if (pct >= 97 && !capToastShown && recording) {
     capToastShown = true;
     toast('Storage cap reached — oldest segments are being deleted', 4000);
@@ -944,20 +1111,146 @@ function bindButtons() {
   $('btnSettings').addEventListener('click', openSheet);
   $('btnCloseSheet').addEventListener('click', closeSheet);
   $('sheetBackdrop').addEventListener('click', closeSheet);
-  $('btnRetry').addEventListener('click', () => { hideErr(); startCamera(); });
+  $('btnRetry').addEventListener('click', async () => {
+    hideErr();
+    const perms = await ensurePermissions();
+    if (perms && perms.camera !== 'granted') {
+      // Android stops showing the dialog after repeated denials: only the
+      // app's settings page can grant it now
+      const P = PLUGINS();
+      try { await P.AppPermissions.openSettings(); } catch (e) { /* ignore */ }
+      showErr('Camera permission needed', 'Allow Camera (and Microphone, Location) under Permissions, then come back and tap Retry.');
+      return;
+    }
+    startCamera();
+  });
 }
 
 /* ------------------------------ boot ------------------------------ */
+// Ask for every missing runtime permission in one native batch (Retry after a
+// revoked grant). Separate overlapping requests (getUserMedia + Geolocation)
+// get cancelled by Android, leaving a dialog that never answers until the
+// app is restarted. Resolves to the per-permission states, or null in a browser.
+async function ensurePermissions() {
+  const P = PLUGINS();
+  if (!P || !P.AppPermissions) return null;
+  try { return await P.AppPermissions.requestAll(); } catch (e) { return null; }
+}
+
 window.addEventListener('pageshow', () => { renderHud(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStorage(); });
 
-(function init() {
-  $('hud').hidden = false;
+/* ------------------------------ onboarding ------------------------------ */
+// Splash, then (first launch, or while a required grant is missing) a
+// permission page. Resolves once the app may start the camera and GPS.
+const ONBOARD_KEY = 'gyrocam.onboarded.v1';
+const REQUIRED_PERMS = ['camera', 'storage'];   // storage is only reported on Android <= 9
+const SPLASH_MS = 1400;
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function checkPermissions() {
+  const P = PLUGINS();
+  if (!P || !P.AppPermissions) return null;
+  try { return await P.AppPermissions.check(); } catch (e) { return null; }
+}
+const requiredGranted = (st) => REQUIRED_PERMS.every((k) => !(k in st) || st[k] === 'granted');
+const allGranted = (st) => Object.keys(st).every((k) => st[k] === 'granted');
+// 'denied' from the plugin means Android won't show the dialog again
+const requiredBlocked = (st) => REQUIRED_PERMS.some((k) => st[k] === 'denied');
+
+function runOnboarding() {
+  return new Promise((resolve) => {
+    const ob = $('onboard');
+    const btn = $('obAllow');
+    const t0 = Date.now();
+    let st = null;
+    let asked = false;   // a request ran: anything not granted is shown as refused
+    let done = false;
+
+    const render = () => {
+      for (const li of $('obList').children) {
+        const k = li.dataset.perm;
+        li.hidden = !(k in st);
+        li.classList.remove('asking');
+        li.classList.toggle('granted', st[k] === 'granted');
+        li.classList.toggle('denied', k in st && st[k] !== 'granted' && (asked || st[k] === 'denied'));
+      }
+      const hint = $('obHint');
+      if (requiredGranted(st)) {
+        btn.textContent = 'Continue';
+        hint.hidden = !asked || allGranted(st);
+        hint.textContent = 'You can still record. Allow the rest later from Android Settings → Apps → GyroCam.';
+      } else if (requiredBlocked(st)) {
+        btn.textContent = 'Open settings';
+        hint.hidden = false;
+        hint.textContent = 'Android won\u2019t ask again. Allow Camera under Permissions, then come back here.';
+      } else {
+        btn.textContent = asked ? 'Try again' : 'Allow access';
+        hint.hidden = !asked;
+        hint.textContent = 'GyroCam can\u2019t record without the camera.';
+      }
+    };
+
+    const onVisible = async () => {
+      // back from the settings page: pick up what the user changed there
+      if (document.hidden || done || !st) return;
+      st = (await checkPermissions()) || st;
+      render();
+    };
+
+    const leave = async () => {
+      if (done) return;
+      done = true;
+      document.removeEventListener('visibilitychange', onVisible);
+      await wait(Math.max(0, SPLASH_MS - (Date.now() - t0)));
+      ob.classList.add('leaving');
+      setTimeout(() => { ob.hidden = true; }, 450);
+      resolve();
+    };
+
+    btn.addEventListener('click', async () => {
+      const P = PLUGINS();
+      if (requiredGranted(st)) { localStorage.setItem(ONBOARD_KEY, '1'); leave(); return; }
+      if (requiredBlocked(st)) {
+        try { await P.AppPermissions.openSettings(); } catch (e) { /* ignore */ }
+        return;
+      }
+      btn.disabled = true;
+      for (const li of $('obList').children) {
+        if (!li.hidden && st[li.dataset.perm] !== 'granted') li.classList.add('asking');
+      }
+      try { st = await P.AppPermissions.requestAll(); } catch (e) { st = (await checkPermissions()) || st; }
+      asked = true;
+      btn.disabled = false;
+      render();
+      if (allGranted(st)) {
+        localStorage.setItem(ONBOARD_KEY, '1');
+        await wait(700);   // let the check marks land
+        leave();
+      }
+    });
+
+    (async () => {
+      st = await checkPermissions();
+      // browser, returning user with the camera, or nothing left to ask
+      if (!st || allGranted(st) || (requiredGranted(st) && localStorage.getItem(ONBOARD_KEY))) { leave(); return; }
+      render();
+      document.addEventListener('visibilitychange', onVisible);
+      await wait(Math.max(0, SPLASH_MS - (Date.now() - t0)));
+      ob.classList.add('ask');
+      $('obPerms').hidden = false;
+    })();
+  });
+}
+
+(async function init() {
   bindButtons();
   bindSettings();
   syncInputs();
-  syncGps();
   refreshStorage();
-  setInterval(refreshStorage, 15000);
+  setInterval(() => { if (!document.hidden) refreshStorage(); }, 15000);   // visibilitychange covers the return
+  await runOnboarding();
+  $('hud').hidden = false;
+  syncGps();
   startCamera();
 })();
