@@ -1,6 +1,6 @@
 {
   "name": "gyrocam",
-  "version": "1.0.1",
+  "version": "1.0.5",
   "description": "Dash-cam style Android app: high-quality camera recording + gyro/accelerometer logging with per-frame timestamps (Capacitor).",
   "main": "index.js",
   "scripts": {
