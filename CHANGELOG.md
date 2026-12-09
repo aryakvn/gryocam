@@ -4,6 +4,55 @@ All notable changes to GyroCam are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- Animated splash and a permission page on first launch: it explains why
+  GyroCam needs the camera, microphone and location, asks for them in one
+  go, and shows which were granted. The page also returns whenever the
+  camera permission is missing; it opens the app's settings page if Android
+  will no longer show the dialog. Later launches show only a short splash.
+
+### Changed
+
+- Sensor logs (JSON and CSV) are now written to storage while recording,
+  every couple of seconds, instead of being built in one go when a segment
+  ends. Long single-file takes no longer hold their whole log in memory or
+  freeze the app for seconds when you stop, and segment changes no longer
+  pause frame and sensor capture. The JSON has the same fields as before
+  (format version 1) but is written compactly, one sample per line, and
+  `frames`, `gps`, `sensors` and `duration_s` now come after `samples`.
+  Reported sizes now count bytes rather than characters.
+- Frame timestamps use the camera's capture time when the WebView provides
+  it, so a busy main thread no longer shifts them.
+- Faster video writes: up to three 1 MB writes are in flight at once
+  instead of one. If storage can't keep up with the chosen bitrate,
+  GyroCam now says so instead of quietly queueing data in memory.
+- Fewer native calls per segment: closing and publishing a file is one
+  call, and loop retention deletes old files in one batch.
+- Lower GPU and battery use while recording: the HUD no longer blurs the
+  live preview behind its controls, it only updates the parts that
+  changed, the storage bar animates without layout, the motion sensors are
+  only powered during a recording, and free space is not polled while
+  the app is in the background.
+
+### Fixed
+
+- Permission dialogs no longer get stuck or silently fail on first launch
+  (which required quitting and reopening the app). Camera, microphone,
+  location and (Android 8/9) storage are now requested together in one
+  batch before the camera and GPS start, instead of in overlapping requests
+  that Android cancels. If the camera permission has been permanently
+  denied, Retry opens the app's settings page.
+- Crash a few seconds into recording, caused by running out of memory.
+  Video chunks are now written to disk as raw bytes through a binary
+  channel to the native plugin, in 1 MB slices. Before, each chunk was
+  base64-encoded and sent through the JSON plugin bridge in up to 6 MB
+  slices, which made several copies of it in memory. On WebViews that
+  can't send binary messages, the bridge is still used, but with 1 MB
+  slices.
+
 ## [1.0.5] — 2026-12-09
 
 ### Fixed

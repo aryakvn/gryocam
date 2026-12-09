@@ -48,6 +48,9 @@ dependencies {
     // MainActivity calls EdgeToEdge.enable(this); previously this arrived only
     // transitively via capacitor-android, so the build worked by accident.
     implementation "androidx.activity:activity:$androidxActivityVersion"
+    // FileSavePlugin's binary pipe (WebMessageListener with ArrayBuffer payloads);
+    // capacitor-android uses androidx.webkit but doesn't expose it to the app
+    implementation "androidx.webkit:webkit:$rootProject.ext.androidxWebkitVersion"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

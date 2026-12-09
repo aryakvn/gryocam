@@ -34,6 +34,8 @@ body {
 #preview.mirror { transform: scaleX(-1); }
 
 /* ---------- HUD ---------- */
+/* No backdrop-filter on HUD controls: over a live preview every blurred
+   element is re-blurred each video frame, for the whole recording. */
 .hud {
   position: absolute; inset: 0; display: flex; flex-direction: column;
   justify-content: space-between; padding: max(10px, env(safe-area-inset-top)) 14px max(12px, env(safe-area-inset-bottom));
@@ -47,8 +49,7 @@ body {
 .pill {
   font-family: var(--mono); font-size: 12px; line-height: 1;
   padding: 6px 10px; border-radius: 999px;
-  background: rgba(8, 11, 16, 0.62); border: 1px solid rgba(255,255,255,0.09);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  background: rgba(8, 11, 16, 0.72); border: 1px solid rgba(255,255,255,0.09);
   color: var(--text); white-space: nowrap;
 }
 .pill.dim { color: var(--dim); }
@@ -59,8 +60,7 @@ body {
   display: inline-flex; align-items: center; gap: 7px;
   font-family: var(--mono); font-size: 12px; letter-spacing: 0.08em;
   padding: 6px 12px; border-radius: 999px;
-  background: rgba(8, 11, 16, 0.62); border: 1px solid rgba(255,255,255,0.09);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  background: rgba(8, 11, 16, 0.72); border: 1px solid rgba(255,255,255,0.09);
 }
 .rec-badge i {
   width: 9px; height: 9px; border-radius: 50%;
@@ -77,7 +77,7 @@ body {
   border-radius: 999px; background: rgba(255,255,255,0.14);
   overflow: hidden;
 }
-#storeFill { height: 100%; width: 0%; background: var(--accent); border-radius: 999px; transition: width .4s ease; background-size: 200% 100%; }
+#storeFill { height: 100%; width: 100%; background: var(--accent); transform: scaleX(0); transform-origin: left center; transition: transform .4s ease; }
 #storeFill.warn { background: var(--amber); }
 #storeFill.full { background: var(--danger); }
 
@@ -89,9 +89,8 @@ body {
 .tool {
   width: 48px; height: 48px; border-radius: 50%;
   display: grid; place-items: center;
-  background: rgba(8, 11, 16, 0.62); color: var(--text);
+  background: rgba(8, 11, 16, 0.72); color: var(--text);
   border: 1px solid rgba(255,255,255,0.14);
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   cursor: pointer; transition: transform .12s, border-color .12s;
 }
 .tool:active { transform: scale(0.92); }
@@ -100,9 +99,8 @@ body {
 
 .rec {
   width: 74px; height: 74px; border-radius: 50%;
-  background: rgba(8, 11, 16, 0.62); border: 3px solid rgba(255,255,255,0.85);
+  background: rgba(8, 11, 16, 0.72); border: 3px solid rgba(255,255,255,0.85);
   display: grid; place-items: center; cursor: pointer;
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
   transition: transform .12s;
 }
 .rec:active { transform: scale(0.93); }
@@ -200,6 +198,103 @@ body {
   opacity: 0; transition: opacity .25s, bottom .25s; pointer-events: none;
 }
 .toast.show { opacity: 1; bottom: calc(132px + env(safe-area-inset-bottom)); }
+
+/* ---------- splash / permission onboarding ---------- */
+.onboard {
+  position: fixed; inset: 0; z-index: 45;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 26px; overflow-y: auto;
+  padding: max(24px, env(safe-area-inset-top)) 22px max(24px, env(safe-area-inset-bottom));
+  background: radial-gradient(120% 70% at 50% 30%, #12202160 0%, transparent 60%), var(--bg);
+  transition: opacity .45s ease, transform .45s ease;
+}
+.onboard.leaving { opacity: 0; transform: scale(1.06); pointer-events: none; }
+
+.ob-brand { display: flex; flex-direction: column; align-items: center; transition: transform .6s cubic-bezier(.2,.8,.2,1); }
+.ob-logo { width: 132px; height: 132px; transition: width .6s cubic-bezier(.2,.8,.2,1), height .6s cubic-bezier(.2,.8,.2,1); }
+.onboard.ask .ob-logo { width: 84px; height: 84px; }
+.ob-logo svg { width: 100%; height: 100%; overflow: visible; }
+
+.ob-halo {
+  fill: none; stroke: var(--line); stroke-width: 2;
+  stroke-dasharray: 352; stroke-dashoffset: 352;
+  animation: ob-draw 1.1s .15s ease forwards;
+}
+.ob-gimbal { transform-origin: 60px 60px; animation: ob-pop .7s .35s cubic-bezier(.2,1.4,.4,1) both; }
+.ob-gimbal ellipse { fill: none; stroke: var(--accent); stroke-width: 2.2; opacity: .55; transform-origin: 60px 60px; }
+.ob-gimbal.g1 ellipse { animation: ob-spin 7s linear infinite; }
+.ob-gimbal.g2 ellipse { animation: ob-spin 10s linear infinite reverse; stroke: var(--amber); opacity: .4; }
+.ob-lens { fill: var(--panel); stroke: var(--text); stroke-width: 2.4; transform-origin: 60px 60px; animation: ob-pop .6s .2s cubic-bezier(.2,1.4,.4,1) both; }
+.ob-iris { fill: var(--accent); transform-origin: 60px 60px; animation: ob-pop .5s .5s cubic-bezier(.2,1.4,.4,1) both, ob-pulse 2.4s 1.1s ease-in-out infinite; }
+.ob-glint { fill: #fff; opacity: .85; animation: ob-fade .4s .8s both; }
+
+.ob-title {
+  margin-top: 18px; font-size: 30px; font-weight: 700; letter-spacing: .02em;
+  animation: ob-rise .6s .55s ease both;
+}
+.ob-title b { color: var(--accent); }
+.ob-tag {
+  margin-top: 6px; font-family: var(--mono); font-size: 12px; color: var(--dim);
+  animation: ob-rise .6s .7s ease both;
+}
+.onboard.ask .ob-title { font-size: 24px; margin-top: 12px; }
+
+.ob-perms { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 14px; }
+.ob-lead { color: var(--dim); font-size: 14px; line-height: 1.55; text-align: center; animation: ob-rise .5s ease both; }
+.ob-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+.ob-list li {
+  display: flex; align-items: center; gap: 13px;
+  padding: 13px 14px; border-radius: 14px;
+  background: var(--panel); border: 1px solid var(--line);
+  transition: border-color .3s ease;
+  animation: ob-rise .5s calc(.12s + var(--i) * .09s) cubic-bezier(.2,.8,.2,1) both;
+}
+.ob-ic {
+  flex: 0 0 38px; height: 38px; border-radius: 11px; display: grid; place-items: center;
+  background: var(--bg); color: var(--accent); transition: color .3s, background .3s;
+}
+.ob-ic svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.ob-txt { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ob-txt b { font-size: 15px; font-weight: 600; }
+.ob-txt small { font-size: 12.5px; color: var(--dim); line-height: 1.4; }
+
+/* status dot → check / cross */
+.ob-state {
+  flex: 0 0 24px; height: 24px; border-radius: 50%;
+  border: 2px solid var(--line); position: relative; transition: all .3s ease;
+}
+.ob-state::after {
+  content: ''; position: absolute; left: 50%; top: 50%;
+  width: 6px; height: 11px; margin: -7px 0 0 -3px;
+  border: solid #04110b; border-width: 0 2.4px 2.4px 0;
+  transform: rotate(45deg) scale(0); transition: transform .35s cubic-bezier(.2,1.6,.4,1);
+}
+.ob-list li.granted { border-color: rgba(0, 229, 160, 0.4); }
+.ob-list li.granted .ob-state { background: var(--accent); border-color: var(--accent); }
+.ob-list li.granted .ob-state::after { transform: rotate(45deg) scale(1); }
+.ob-list li.denied { border-color: rgba(255, 93, 93, 0.4); }
+.ob-list li.denied .ob-ic { color: var(--danger); }
+.ob-list li.denied .ob-state { border-color: var(--danger); }
+.ob-list li.denied .ob-state::after {
+  width: 12px; height: 2.4px; margin: -1.2px 0 0 -6px; border: 0; background: var(--danger);
+  transform: scale(1);
+}
+.ob-list li.asking .ob-state { border-color: var(--accent); border-right-color: transparent; animation: ob-spin .8s linear infinite; }
+
+.ob-hint { color: var(--amber); font-size: 13px; line-height: 1.5; text-align: center; }
+.ob-cta { animation: ob-rise .5s .5s ease both; }
+.ob-cta:disabled { opacity: .55; }
+
+@keyframes ob-draw { to { stroke-dashoffset: 0; } }
+@keyframes ob-pop { from { transform: scale(0); opacity: 0; } }
+@keyframes ob-fade { from { opacity: 0; } }
+@keyframes ob-spin { to { transform: rotate(360deg); } }
+@keyframes ob-pulse { 50% { transform: scale(.78); opacity: .75; } }
+@keyframes ob-rise { from { opacity: 0; transform: translateY(14px); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .onboard *, .onboard { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+}
 
 @media (max-width: 380px) {
   .pill { font-size: 11px; padding: 5px 8px; }

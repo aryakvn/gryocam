@@ -6,10 +6,18 @@ import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.StatFs;
 import android.provider.MediaStore;
 import android.util.Base64;
 
+import androidx.webkit.JavaScriptReplyProxy;
+import androidx.webkit.WebMessageCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
@@ -23,8 +31,13 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.HashMap;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * FileSave — small native plugin that lets the web layer save large files
@@ -38,9 +51,18 @@ import java.util.Map;
  * Lifecycle used by the web layer:
  *   insert({name, mime, subDir})          -> {uri}   (row created, stream opened)
  *   append({uri, b64, close})             (base64 chunks, 'close' finishes the file)
- *   markDone({uri})                       (publish pending rows / media-scan legacy files)
- *   delete({uri})                         -> {ok}    (loop retention)
+ *   markDone({uri})                       (close the stream if still open, then publish
+ *                                          pending rows / media-scan legacy files)
+ *   delete({uri})                         -> {ok}
+ *   deleteMany({uris})                    -> {deleted}  (loop retention, one call)
  *   storageStats()                        -> {availableBytes}
+ *
+ * Binary pipe: when the WebView supports ArrayBuffer web messages, a
+ * `GyroCamPipe` object is injected into the page. Posting
+ *   [u32 id][u32 uriLen][uri utf-8][payload bytes]
+ * appends the payload to the open stream of `uri` and replies "id:ok" or
+ * "id:err:<msg>". Raw bytes skip base64 and the JSON plugin bridge, which
+ * copied every video chunk several times over in both heaps.
  */
 @CapacitorPlugin(
         name = "FileSave",
@@ -48,10 +70,73 @@ import java.util.Map;
                 strings = { Manifest.permission.WRITE_EXTERNAL_STORAGE }))
 public class FileSavePlugin extends Plugin {
 
-    /** uri -> currently open output stream (single process lifetime) */
-    private final Map<Uri, OutputStream> streams = new HashMap<>();
+    /** uri -> currently open output stream (single process lifetime);
+     *  shared by plugin calls and the pipe's writer thread */
+    private final Map<Uri, OutputStream> streams = new ConcurrentHashMap<>();
     /** uri -> legacy (API <= 28) backing file, needed for media scanning */
-    private final Map<Uri, File> legacyFiles = new HashMap<>();
+    private final Map<Uri, File> legacyFiles = new ConcurrentHashMap<>();
+
+    /** pipe writes run off the UI thread, one at a time, in arrival order */
+    private ExecutorService pipeWriter;
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    @Override
+    public void load() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
+            return;   // old WebView: the web layer falls back to base64 append()
+        }
+        try {
+            Uri local = Uri.parse(getBridge().getLocalUrl());
+            String origin = local.getScheme() + "://" + local.getAuthority();
+            pipeWriter = Executors.newSingleThreadExecutor();
+            WebViewCompat.addWebMessageListener(getBridge().getWebView(), "GyroCamPipe",
+                    Collections.singleton(origin), this::onPipeMessage);
+        } catch (RuntimeException e) {
+            if (pipeWriter != null) { pipeWriter.shutdown(); pipeWriter = null; }
+        }
+    }
+
+    @Override
+    protected void handleOnDestroy() {
+        if (pipeWriter != null) pipeWriter.shutdown();
+        super.handleOnDestroy();
+    }
+
+    private void onPipeMessage(android.webkit.WebView view, WebMessageCompat message, Uri sourceOrigin,
+                               boolean isMainFrame, JavaScriptReplyProxy reply) {
+        if (!isMainFrame || pipeWriter == null) return;
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)
+                || message.getType() != WebMessageCompat.TYPE_ARRAY_BUFFER) return;
+        final byte[] buf = message.getArrayBuffer();
+        try {
+            pipeWriter.execute(() -> writePiped(buf, reply));
+        } catch (java.util.concurrent.RejectedExecutionException ignored) { /* shutting down */ }
+    }
+
+    private void writePiped(byte[] buf, JavaScriptReplyProxy reply) {
+        int id = -1;
+        String result;
+        try {
+            ByteBuffer bb = ByteBuffer.wrap(buf);   // big-endian, as the JS side writes it
+            id = bb.getInt();
+            int uriLen = bb.getInt();
+            if (uriLen < 0 || uriLen > bb.remaining()) throw new IOException("bad header");
+            String uriStr = new String(buf, 8, uriLen, StandardCharsets.UTF_8);
+            OutputStream os = streams.get(Uri.parse(uriStr));
+            // same rule as append(): never reopen a stream we don't hold
+            if (os == null) throw new IOException("no open stream for " + uriStr);
+            int off = 8 + uriLen;
+            if (buf.length > off) os.write(buf, off, buf.length - off);
+            result = id + ":ok";
+        } catch (IOException | RuntimeException e) {
+            result = id + ":err:" + e;
+        }
+        final String msg = result;
+        main.post(() -> {
+            try { reply.postMessage(msg); } catch (RuntimeException ignored) { /* page gone */ }
+        });
+    }
 
     /* ------------------------------------------------------------------ */
     @PluginMethod
@@ -180,6 +265,9 @@ public class FileSavePlugin extends Plugin {
         if (uriStr == null) { call.reject("uri is required"); return; }
         Uri uri = Uri.parse(uriStr);
         try {
+            // closing here saves the web layer a separate append(close) round trip
+            OutputStream open = streams.remove(uri);
+            if (open != null) open.close();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ContentValues v = new ContentValues();
                 v.put(MediaStore.MediaColumns.IS_PENDING, 0);
@@ -191,9 +279,8 @@ public class FileSavePlugin extends Plugin {
                             new String[]{f.getAbsolutePath()}, null, null);
                 }
             }
-            streams.remove(uri);
             call.resolve();
-        } catch (RuntimeException e) {
+        } catch (IOException | RuntimeException e) {
             call.reject("markDone: " + e);
         }
     }
@@ -203,7 +290,27 @@ public class FileSavePlugin extends Plugin {
     public void delete(PluginCall call) {
         String uriStr = call.getString("uri");
         if (uriStr == null) { call.reject("uri is required"); return; }
-        Uri uri = Uri.parse(uriStr);
+        JSObject ret = new JSObject();
+        ret.put("ok", deleteUri(Uri.parse(uriStr)));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void deleteMany(PluginCall call) {
+        JSArray uris = call.getArray("uris");
+        int deleted = 0;
+        if (uris != null) {
+            for (int i = 0; i < uris.length(); i++) {
+                String uriStr = uris.optString(i, null);
+                if (uriStr != null && !uriStr.isEmpty() && deleteUri(Uri.parse(uriStr))) deleted++;
+            }
+        }
+        JSObject ret = new JSObject();
+        ret.put("deleted", deleted);
+        call.resolve(ret);
+    }
+
+    private boolean deleteUri(Uri uri) {
         // close any stream still open (e.g. cleanup after a failed mid-write
         // append) so the fd doesn't leak and the file can really go away
         OutputStream open = streams.remove(uri);
@@ -227,9 +334,7 @@ public class FileSavePlugin extends Plugin {
             }
         }
         legacyFiles.remove(uri);
-        JSObject ret = new JSObject();
-        ret.put("ok", ok);
-        call.resolve(ret);
+        return ok;
     }
 
     /* ------------------------------------------------------------------ */
