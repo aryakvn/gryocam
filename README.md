@@ -114,7 +114,7 @@ android/app/src/test/  JVM unit test for SegmentLog
 
 ```bash
 cd android
-./gradlew testReleaseUnitTest   # SegmentLog unit test
+./gradlew testDebugUnitTest   # SegmentLog unit test
 ./gradlew assembleDebug         # debug APK
 ./gradlew assembleRelease       # what CI signs & ships
 ```

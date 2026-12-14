@@ -19,7 +19,7 @@ gh run view <run-id> --log-failed                                   # read the f
 
 Every successful run of this workflow (manual dispatch or a pushed `gyrocam-v*` tag) **publishes a public GitHub release** with the APK. A manual run gets the tag `gyrocam-v<YYYY.MM.DD-HHMM>`. Confirm with the user before triggering a run, and push the commits you want to test first.
 
-CI runs `./gradlew testReleaseUnitTest assembleRelease` with JDK 21, then signs the APK with `apksigner`. The build needs an Android SDK with platform 37 (`android/variables.gradle`: compile/target SDK 37, min SDK 26). AGP 9 compiles Kotlin itself (built-in Kotlin), so there is no Kotlin Gradle plugin in the build files.
+CI runs `./gradlew testDebugUnitTest assembleRelease` with JDK 21, then signs the APK with `apksigner`. The build needs an Android SDK with platform 37 (`android/variables.gradle`: compile/target SDK 37, min SDK 26). AGP 9 compiles Kotlin itself (built-in Kotlin), so there is no Kotlin Gradle plugin in the build files.
 - The only tests are the JVM unit tests in `android/app/src/test` (`SegmentLogTest`).
 - Releases: push a tag `gyrocam-v<version>`. Signing uses the `ANDROID_KEYSTORE*` secrets, or a debug key if they are missing. `android/app/build.gradle` takes `versionName` from the `GIT_TAG_NAME` env var. Bump `versionCode`/`versionName` there and update `CHANGELOG.md` (Keep a Changelog format) by hand.
 
