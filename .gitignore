@@ -1,12 +1,8 @@
-# dependencies
-node_modules/
-
 # build output
 android/.gradle/
 android/app/build/
 android/build/
 android/local.properties
-www-bundle/
 
 # local SDK used for sandbox build validation (not needed in CI)
 .android-sdk/

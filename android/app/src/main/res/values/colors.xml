@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Referenced by AppTheme in styles.xml; kept in sync with the HUD theme
-         (#0b0e13 background, teal accent) so the pre-WebView window matches. -->
-    <color name="colorPrimary">#0b0e13</color>
-    <color name="colorPrimaryDark">#0b0e13</color>
-    <color name="colorAccent">#00e5a0</color>
+    <color name="bg">#0b0e13</color>
+    <color name="panel">#11151c</color>
+    <color name="line">#232a35</color>
+    <color name="text">#e9eef5</color>
+    <color name="dim">#8b96a5</color>
+    <color name="accent">#00e5a0</color>
+    <color name="danger">#ff5d5d</color>
+    <color name="amber">#ffc542</color>
 </resources>

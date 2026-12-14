@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Defaults here must match the ones MainActivity reads with -->
+<PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+
+    <PreferenceCategory android:title="Camera &amp; video" app:iconSpaceReserved="false">
+        <ListPreference android:key="camera" android:title="Camera" android:defaultValue="environment"
+            android:entries="@array/camera_names" android:entryValues="@array/camera_values"
+            app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false" />
+        <ListPreference android:key="orientation" android:title="Orientation" android:defaultValue="auto"
+            android:entries="@array/orientation_names" android:entryValues="@array/orientation_values"
+            app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false" />
+        <ListPreference android:key="resolution" android:title="Resolution" android:defaultValue="1080p"
+            android:entries="@array/resolution_names" android:entryValues="@array/resolution_values"
+            app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false" />
+        <ListPreference android:key="fps" android:title="Frame rate" android:defaultValue="30"
+            android:entries="@array/fps_names" android:entryValues="@array/fps_values"
+            app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false" />
+        <SeekBarPreference android:key="bitrateMbps" android:title="Video bitrate (Mb/s)" android:defaultValue="12"
+            app:min="2" android:max="80" app:seekBarIncrement="2" app:showSeekBarValue="true" app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat android:key="audio" android:title="Record microphone" android:defaultValue="false"
+            app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat android:key="mirror" android:title="Mirror front-camera preview (display only)"
+            android:defaultValue="true" app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="Sensors &amp; logs" app:iconSpaceReserved="false">
+        <ListPreference android:key="format" android:title="Log file format" android:defaultValue="both"
+            android:entries="@array/format_names" android:entryValues="@array/format_values"
+            app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false" />
+        <SeekBarPreference android:key="sensorRateHz" android:title="Sensor rate (Hz)" android:defaultValue="50"
+            app:min="5" android:max="100" app:seekBarIncrement="5" app:showSeekBarValue="true" app:iconSpaceReserved="false" />
+        <ListPreference android:key="segSeconds" android:title="Segment length (loop recording)" android:defaultValue="60"
+            android:entries="@array/seg_names" android:entryValues="@array/seg_values"
+            app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
+    <PreferenceCategory android:title="Storage &amp; GPS" app:iconSpaceReserved="false">
+        <SeekBarPreference android:key="keepSegs" android:title="Keep last segments" android:defaultValue="12"
+            app:min="2" android:max="100" app:showSeekBarValue="true" app:iconSpaceReserved="false" />
+        <ListPreference android:key="maxGB" android:title="Max storage used" android:defaultValue="8"
+            android:entries="@array/maxgb_names" android:entryValues="@array/maxgb_values"
+            app:useSimpleSummaryProvider="true" app:iconSpaceReserved="false" />
+        <SwitchPreferenceCompat android:key="gps" android:title="GPS logging (speed &amp; position)" android:defaultValue="true"
+            app:iconSpaceReserved="false" />
+        <Preference android:selectable="false" app:iconSpaceReserved="false"
+            android:summary="Videos are saved to Movies/GyroCam and sensor logs to Documents/GyroCam. Old segments are deleted automatically when the caps above are exceeded. Acceleration is in m/s² (incl. gravity), rotation in °/s; frame media_time is seconds on the video timeline." />
+    </PreferenceCategory>
+</PreferenceScreen>

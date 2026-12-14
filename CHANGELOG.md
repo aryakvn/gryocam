@@ -4,6 +4,46 @@ All notable changes to GyroCam are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 semantic versioning.
 
+## [2.0.0] — 2026-12-14
+
+### Changed
+
+- GyroCam is now a native Kotlin app. The WebView, Capacitor and the
+  HTML/JS layer are gone. Video is recorded by CameraX with the phone's
+  hardware encoder and written straight to storage, so video bytes no longer
+  pass through JavaScript and the bridge. The preview is drawn by a
+  SurfaceView, so it no longer competes with the HUD for the main thread. The
+  sensors and GPS are read on a background thread.
+- Videos are always MP4 (H.264, AAC audio). The Video format setting and
+  WebM are gone: the MP4 crash in 1.0.5–1.0.7 was in the WebView's
+  recorder, which the app no longer uses. The crash guard that switched
+  formats after a crash is gone with it.
+- Timestamps are more accurate. Sensor samples, frames and GPS fixes carry
+  the time they were measured (the sensor event, the camera's frame
+  timestamp, the GPS fix time), not the time a callback got to run. The
+  log format is unchanged (`gyrocam-sensors` version 1); its `units`
+  descriptions say where the times come from.
+- The HUD's fps is the rate the camera actually delivers, measured live.
+- Resolution choices are 2160p, 1080p, 720p and 480p. CameraX has no 1440p
+  setting. A resolution the phone can't record falls back to the next lower
+  one, and the app says so.
+- Changing resolution, frame rate or bitrate during a recording takes effect
+  when the recording stops. The microphone, sensor rate and log format still
+  change from the next segment.
+- The INTERNET, VIBRATE and READ_MEDIA_VIDEO permissions are no longer
+  requested.
+
+### Removed
+
+- The browser preview mode. Development now needs an Android build (see
+  README).
+
+### Upgrade notes
+
+- Settings and the loop-retention ledger start fresh. Segments saved by 1.x
+  are not deleted by loop retention; remove them by hand from Movies/GyroCam
+  and Documents/GyroCam if needed.
+
 ## [1.0.7] — 2026-12-09
 
 ### Added

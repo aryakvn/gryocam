@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="camera_names"><item>Rear</item><item>Front</item></string-array>
+    <string-array name="camera_values"><item>environment</item><item>user</item></string-array>
+
+    <string-array name="orientation_names">
+        <item>Auto (follow device)</item><item>Vertical (portrait)</item><item>Horizontal (landscape)</item>
+    </string-array>
+    <string-array name="orientation_values"><item>auto</item><item>portrait</item><item>landscape</item></string-array>
+
+    <string-array name="resolution_names">
+        <item>2160p · 4K UHD (3840×2160)</item><item>1080p · FHD (1920×1080)</item>
+        <item>720p · HD (1280×720)</item><item>480p · SD (720×480)</item>
+    </string-array>
+    <string-array name="resolution_values"><item>2160p</item><item>1080p</item><item>720p</item><item>480p</item></string-array>
+
+    <string-array name="fps_names"><item>60 fps</item><item>30 fps</item><item>24 fps</item><item>15 fps</item></string-array>
+    <string-array name="fps_values"><item>60</item><item>30</item><item>24</item><item>15</item></string-array>
+
+    <string-array name="format_names"><item>JSON + CSV</item><item>JSON only</item><item>CSV only</item></string-array>
+    <string-array name="format_values"><item>both</item><item>json</item><item>csv</item></string-array>
+
+    <string-array name="seg_names">
+        <item>30 s</item><item>1 min</item><item>2 min</item><item>5 min</item><item>Off — single file</item>
+    </string-array>
+    <string-array name="seg_values"><item>30</item><item>60</item><item>120</item><item>300</item><item>0</item></string-array>
+
+    <string-array name="maxgb_names">
+        <item>0.5 GB</item><item>1 GB</item><item>2 GB</item><item>4 GB</item><item>8 GB</item><item>12 GB</item><item>16 GB</item>
+    </string-array>
+    <string-array name="maxgb_values"><item>0.5</item><item>1</item><item>2</item><item>4</item><item>8</item><item>12</item><item>16</item></string-array>
+</resources>

@@ -42,29 +42,16 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-          cache: npm
-          cache-dependency-path: package-lock.json
-
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Install npm dependencies
-        run: npm ci
-
-      - name: Sync web assets into the native project
-        run: npx cap sync android
-
-      - name: Assemble release APK (unsigned)
+      - name: Unit tests and release APK (unsigned)
         env:
           GIT_TAG_NAME: ${{ github.ref_name }}
         working-directory: android
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon assembleRelease
+          ./gradlew --no-daemon testReleaseUnitTest assembleRelease
 
       - name: Sign APK
         id: sign

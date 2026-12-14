@@ -1,12 +1,182 @@
 <?xml version="1.0" encoding="utf-8"?>
-<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    tools:context=".MainActivity">
+    android:background="#000">
 
-    <WebView
+    <!-- performance = SurfaceView: frames go straight to the compositor -->
+    <androidx.camera.view.PreviewView
+        android:id="@+id/preview"
         android:layout_width="match_parent"
-        android:layout_height="match_parent" />
-</androidx.coordinatorlayout.widget.CoordinatorLayout>
+        android:layout_height="match_parent"
+        app:implementationMode="performance"
+        app:scaleType="fillCenter" />
+
+    <FrameLayout
+        android:id="@+id/hud"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <LinearLayout style="@style/HudRow">
+                <TextView android:id="@+id/recBadge" style="@style/Pill" android:drawableStart="@drawable/dot"
+                    android:drawablePadding="7dp" android:letterSpacing="0.08" android:text="STANDBY" />
+                <TextView android:id="@+id/recClock" style="@style/Pill" android:text="00:00" />
+                <TextView android:id="@+id/segInfo" style="@style/Pill" android:text="seg —" />
+            </LinearLayout>
+            <LinearLayout style="@style/HudRow">
+                <TextView android:id="@+id/resInfo" style="@style/Pill.Dim" android:text="—" />
+                <TextView android:id="@+id/imuInfo" style="@style/Pill.Dim" android:text="IMU —" />
+            </LinearLayout>
+            <LinearLayout style="@style/HudRow">
+                <TextView android:id="@+id/gpsInfo" style="@style/Pill" android:text="GPS —" />
+            </LinearLayout>
+            <LinearLayout style="@style/HudRow">
+                <TextView android:id="@+id/spaceInfo" style="@style/Pill.Dim" android:text="—" />
+            </LinearLayout>
+
+            <FrameLayout
+                android:layout_width="240dp"
+                android:layout_height="5dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="6dp"
+                android:background="@drawable/storebar">
+                <View
+                    android:id="@+id/storeFill"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="@color/accent"
+                    android:scaleX="0" />
+            </FrameLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <ImageButton android:id="@+id/btnFlip" style="@style/Tool" android:contentDescription="Switch camera" android:src="@drawable/ic_flip" />
+            <ImageButton android:id="@+id/btnMic" style="@style/Tool" android:contentDescription="Record microphone" android:src="@drawable/ic_mic" />
+            <ImageButton
+                android:id="@+id/btnRec"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
+                android:layout_marginHorizontal="12dp"
+                android:background="@drawable/rec_button"
+                android:contentDescription="Start or stop recording" />
+            <ImageButton android:id="@+id/btnOrient" style="@style/Tool" android:contentDescription="Switch between vertical and horizontal video" android:src="@drawable/ic_portrait" />
+            <ImageButton android:id="@+id/btnSettings" style="@style/Tool" android:contentDescription="Settings" android:src="@drawable/ic_settings" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <TextView
+        android:id="@+id/toast"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginHorizontal="24dp"
+        android:layout_marginBottom="132dp"
+        android:background="@drawable/panel"
+        android:gravity="center"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="10dp"
+        android:textColor="@color/text"
+        android:textSize="14sp"
+        android:visibility="gone" />
+
+    <FrameLayout
+        android:id="@+id/errOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#cc000000"
+        android:clickable="true"
+        android:padding="24dp"
+        android:visibility="gone">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="@drawable/panel"
+            android:orientation="vertical"
+            android:padding="22dp">
+            <TextView android:id="@+id/errMsg" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="Camera unavailable" android:textColor="@color/text" android:textSize="19sp" />
+            <TextView android:id="@+id/errHint" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:layout_marginVertical="10dp" android:lineSpacingMultiplier="1.3" android:textColor="@color/dim" android:textSize="14sp" />
+            <Button android:id="@+id/btnRetry" style="@style/Cta" android:text="Retry" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/sheet"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#99000000"
+        android:clickable="true"
+        android:visibility="gone">
+        <LinearLayout
+            android:id="@+id/sheetPanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_marginTop="48dp"
+            android:background="@drawable/sheet"
+            android:clickable="true"
+            android:orientation="vertical">
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:paddingStart="18dp"
+                android:paddingEnd="8dp"
+                android:paddingVertical="6dp">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1"
+                    android:text="Settings" android:textColor="@color/text" android:textSize="17sp" android:textStyle="bold" />
+                <ImageButton android:id="@+id/btnCloseSheet" android:layout_width="48dp" android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless" android:contentDescription="Close settings"
+                    android:src="@drawable/ic_close" />
+            </LinearLayout>
+            <FrameLayout
+                android:id="@+id/settingsContainer"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+        </LinearLayout>
+    </FrameLayout>
+
+    <ScrollView
+        android:id="@+id/onboard"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/bg"
+        android:fillViewport="true"
+        android:visibility="gone">
+        <LinearLayout
+            android:id="@+id/obBody"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="GyroCam" android:textColor="@color/text" android:textSize="32sp" android:textStyle="bold" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginBottom="28dp"
+                android:text="Dash-cam video · motion &amp; GPS logging" android:textColor="@color/dim" android:textSize="14sp" />
+            <TextView style="@style/ObText" android:layout_marginBottom="14dp"
+                android:text="GyroCam needs a few permissions before it can record. Android will ask for each one." />
+            <TextView android:id="@+id/obCamera" style="@style/ObPerm" android:text="Camera\nRecords the road ahead. Required." />
+            <TextView android:id="@+id/obMic" style="@style/ObPerm" android:text="Microphone\nAdds cabin audio to videos. Optional." />
+            <TextView android:id="@+id/obLocation" style="@style/ObPerm" android:text="Location\nLogs speed and position with each sample. Optional." />
+            <TextView android:id="@+id/obStorage" style="@style/ObPerm" android:visibility="gone"
+                android:text="Storage\nSaves videos to Movies/GyroCam. Required on this Android version." />
+            <TextView android:id="@+id/obHint" style="@style/ObText" android:layout_marginTop="4dp" android:visibility="gone" />
+            <Button android:id="@+id/obAllow" style="@style/Cta" android:layout_width="match_parent" android:layout_marginTop="14dp"
+                android:text="Allow access" />
+        </LinearLayout>
+    </ScrollView>
+</FrameLayout>

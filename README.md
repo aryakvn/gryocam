@@ -1,18 +1,16 @@
 # GyroCam 📹
 
-Dash-cam style Android app built with **HTML/CSS/JS on Capacitor**. It records
-video from the front or rear camera at the highest quality the device allows,
-and saves **gyroscope + accelerometer data with per-frame timestamps** next to
-each clip.
+Dash-cam style native Android app (Kotlin). It records video from the front
+or rear camera at the highest quality the device allows, and saves
+**gyroscope + accelerometer data with per-frame timestamps** next to each clip.
 
-Pure web-platform recording pipeline (`getUserMedia` → `MediaRecorder`), so the
-whole app is a few hundred lines of readable web code; Capacitor packages it as
-an Android app and a tiny native plugin saves files to public storage.
+CameraX records with the phone's hardware encoder straight to storage; the
+sensors, camera frame timestamps and GPS are logged on a background thread.
 
 ## Features
 
-- 🎥 **High-quality recording** — rear or front camera; 2160p/1440p/1080p/720p/480p,
-  15–60 fps, 2–80 Mb/s bitrate, WebM (VP8) or MP4 (H.264). The app requests
+- 🎥 **High-quality recording** — rear or front camera; 2160p/1080p/720p/480p,
+  15–60 fps, 2–80 Mb/s bitrate, MP4 (H.264). The app requests
   what you set and shows what the camera actually delivers (device caps are
   reported, never silently ignored).
 - 🧭 **Motion logging** — accelerometer + gyro at 5–100 Hz. Two formats per
@@ -22,15 +20,16 @@ an Android app and a tiny native plugin saves files to public storage.
     `media_time`), `gps[]`.
   - `*_seg01.csv` — one row per sensor sample; the nearest frame timestamp and
     GPS fix are joined onto each row.
-- 📑 **Per-frame timestamps** — each frame gets `{t_ms, media_time_s}` via
-  `requestVideoFrameCallback`; `media_time` maps directly onto the video
-  timeline (what a player shows), `t` is the wall clock.
+- 📑 **Per-frame timestamps** — each frame gets `{t_ms, media_time_s}` from
+  the camera's own frame timestamp; `media_time` is seconds on the video
+  timeline (what a player shows), `t` shares its clock with the sensor
+  samples and GPS fixes.
 - 🔁 **Loop recording** — 30 s / 1 / 2 / 5 min segments or single-file; keeps
   the newest N segments and deletes the rest.
 - 📍 **GPS** — optional lat/lon/speed/heading in the logs and on the HUD.
 - 📊 **Storage HUD** — live usage bar (teal → amber → red) with free-space and
   per-session size; a hard GB cap deletes oldest segments first.
-- 🌙 Dark HUD UI, one-hand layout, browser preview fallback.
+- 🌙 Dark HUD UI, one-hand layout.
 
 ## Install (GitHub Release)
 
@@ -59,10 +58,10 @@ Files land in **`Movies/GyroCam`** (videos) and **`Documents/GyroCam`** (sensor
 logs) — visible in any gallery or file manager. A session looks like:
 
 ```
-20261208_142233_R_seg01.webm    (.mp4 with the MP4 video format)
+20261208_142233_R_seg01.mp4
 20261208_142233_R_seg01.json
 20261208_142233_R_seg01.csv
-20261208_142233_R_seg02.webm   …
+20261208_142233_R_seg02.mp4   …
 ```
 
 ## Sensor log formats
@@ -73,15 +72,15 @@ logs) — visible in any gallery or file manager. A session looks like:
 {
   "format": "gyrocam-sensors", "version": 1,
   "session": "20261208_142233_R", "segment": 1,
-  "video_file": "20261208_142233_R_seg01.webm",
+  "video_file": "20261208_142233_R_seg01.mp4",
   "video_settings": { "resolution": "1080p", "fps": 30, "bitrate_mbps": 12 },
   "sensors": {
     "requested_rate_hz": 50,
     "units": {
-      "t": "ms since segment start (wall clock)",
-      "ax_ay_az": "m/s^2, including gravity",
-      "ra_rb_rg": "deg/s (alpha=z, beta=x, gamma=y)",
-      "media_time": "s on the video timeline"
+      "t": "ms since segment start (sensor and camera timestamps)",
+      "ax_ay_az": "m/s^2, including gravity (Android accelerometer)",
+      "ra_rb_rg": "deg/s rotation rate (alpha=z, beta=x, gamma=y axes)",
+      "media_time": "s on the video timeline, from the first recorded frame"
     }
   },
   "samples": [ { "t": 12, "ax": 0.21, "ay": 9.81, "az": 0.44,
@@ -102,36 +101,22 @@ t_ms,media_time_s,ax,ay,az,ra,rb,rg,lat,lon,speed_mps,heading_deg
 ## Project layout
 
 ```
-www/                 the app — index.html, style.css, app.js (no build step)
-android/             native shell (Capacitor-generated + the FileSave plugin)
-  app/src/main/java/com/gyrocam/dash/FileSavePlugin.java
+android/app/src/main/java/com/gyrocam/dash/
+  MainActivity.kt      camera, recording, sensors, GPS, HUD, onboarding
+  SegmentLog.kt        one segment's JSON/CSV sensor log, streamed while recording
+  Store.kt             Movies/ and Documents/GyroCam output, loop-retention ledger
+  SettingsFragment.kt  the settings sheet (res/xml/preferences.xml)
+android/app/src/test/  JVM unit test for SegmentLog
 .github/workflows/android-release.yml
 ```
-
-The web app intentionally uses no bundler and no frameworks — open `www/` in a
-browser to develop, then `npx cap sync android` to package. On a desktop
-browser recording works with fake sensor data and downloads files instead of
-writing to Movies/GyroCam.
-
-## FileSave plugin API
-
-`FileSavePlugin.java` (registered in `MainActivity`) exposes:
-
-| Method | Purpose |
-| --- | --- |
-| `insert({name, mime, subDir})` | Create the file in `Movies/<subDir>` (video) or `Documents/<subDir>` (other), returns `uri` |
-| `append({uri, b64, close})` | Stream base64 chunks (6 MB slices → ~8 MB calls) |
-| `markDone({uri})` | Publish the finished file (MediaStore) |
-| `delete({uri})` | Delete for loop retention |
-| `storageStats()` | `{availableBytes}` |
 
 ## Build from source
 
 ```bash
-npm ci
-npx cap sync android
-cd android && ./gradlew assembleDebug    # debug APK
-./gradlew assembleRelease                 # what CI signs & ships
+cd android
+./gradlew testReleaseUnitTest   # SegmentLog unit test
+./gradlew assembleDebug         # debug APK
+./gradlew assembleRelease       # what CI signs & ships
 ```
 
 Requires JDK 21 and an Android SDK with platform 37.
@@ -142,10 +127,9 @@ Requires JDK 21 and an Android SDK with platform 37.
 | --- | --- | --- |
 | Camera | rear / front | rear |
 | Orientation | auto / vertical / horizontal | auto |
-| Resolution | 480p → 2160p | 1080p |
+| Resolution | 480p / 720p / 1080p / 2160p | 1080p |
 | Frame rate | 15 / 24 / 30 / 60 | 30 |
 | Bitrate | 2–80 Mb/s | 12 |
-| Video format | WebM (VP8) / MP4 (H.264) | WebM |
 | Microphone | on / off | off |
 | Log format | JSON / CSV / both | both |
 | Sensor rate | 5–100 Hz | 50 |
@@ -154,23 +138,19 @@ Requires JDK 21 and an Android SDK with platform 37.
 | Max storage | 0.5–16 GB | 8 GB |
 | GPS | on / off | on |
 
-Settings persist in `localStorage` and apply immediately where possible;
-camera/bitrates take effect on the next segment.
+Settings apply immediately where possible. Resolution, frame rate and bitrate
+changed during a recording take effect when it stops; microphone, sensor rate
+and log format from the next segment.
 
 ## Notes & limits
 
 - Actual quality is capped by the device: the app asks for your setting, then
   reports what the camera delivered — honest HUD, no silent downgrades.
-- `devicemotion` on Android Chromium delivers accelerometer-including-gravity
-  and rotation-rate at the platform rate (typically 50–60 Hz, some phones
-  cap at 100 Hz); the HUD shows the achieved rate.
-- Videos are WebM (VP8) by default. MP4 (H.264) is available in Settings,
-  but on Android it always runs on the phone's hardware encoder, and on some
-  phones the WebView's MP4 recorder crashes a few seconds into a recording.
-  If the app crashes during a recording, the next launch switches to the other
-  format and says so. If the chosen format isn't available, the other one is
-  recorded and the app says so. The JSON header's `mime` is always the actual
-  format.
+- Motion sensors are requested at the chosen rate (Android 12+ allows up to
+  200 Hz without extra permissions); the HUD shows the achieved rate.
+- `media_time` starts at the first frame captured after the recorder
+  reported it started; it can be off by a frame or two at the very start of
+  a segment.
 - Background recording: Android pauses the camera when the app is backgrounded,
   so keep GyroCam in the foreground while driving (screen-on, e.g. mounted).
 
